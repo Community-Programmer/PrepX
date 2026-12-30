@@ -142,8 +142,8 @@ async def list_interviews(
             avatar_model=interview_settings.get("avatar_model", "michael"),
             duration=interview_settings.get("duration", "30"),
             difficulty_level=context.get("difficulty_level", "medium"),
-            created_at=doc.get("created_at", datetime.now(timezone.utc)).isoformat(),
-            updated_at=doc.get("updated_at", datetime.now(timezone.utc)).isoformat(),
+            created_at=_aware(doc.get("created_at") or datetime.now(timezone.utc)).isoformat(),
+            updated_at=_aware(doc.get("updated_at") or datetime.now(timezone.utc)).isoformat(),
         ))
 
     return interviews
@@ -272,6 +272,29 @@ async def publish_interview(interview_id: str):
     )
 
     return InterviewResponse(interview_id=interview_id, message="Interview published successfully!")
+
+
+@interview_router.delete("/{interview_id}", response_model=InterviewResponse)
+async def delete_interview(
+    interview_id: str,
+    token: str | None = Cookie(None),
+    authorization: str | None = Header(None),
+):
+    """Delete one of the caller's own interviews and its results."""
+    user_id = _extract_user_id(token, authorization)
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Please log in to delete interviews.")
+
+    obj_id = _validate_object_id(interview_id, "interview ID")
+
+    # Someone else's interview is reported as missing, not forbidden.
+    deleted = await MongoDB.get_collection("interviews").delete_one({"_id": obj_id, "user_id": user_id})
+    if not deleted.deleted_count:
+        raise HTTPException(status_code=404, detail="Interview not found.")
+
+    await MongoDB.get_collection("results").delete_many({"interview_id": interview_id})
+
+    return InterviewResponse(interview_id=interview_id, message="Interview deleted successfully.")
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -457,7 +480,7 @@ async def get_results(
         "company": job.get("company"),
         "candidate_name": (interview or {}).get("candidate_name"),
         "recording": await _recording_link(interview_id, interview or {}),
-        "created_at": result.get("created_at", "").isoformat() if result.get("created_at") else None,
+        "created_at": _aware(result["created_at"]).isoformat() if result.get("created_at") else None,
     }
 
 

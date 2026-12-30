@@ -917,7 +917,12 @@ async def interview_agent(ctx: agents.JobContext):
     # ── Start Beyond Presence avatar (if 3d-avatar mode) ──────────────
     if use_avatar:
         avatar = bey.AvatarSession(avatar_id=avatar_id)
-        await avatar.start(session, room=ctx.room)
+        try:
+            await avatar.start(session, room=ctx.room)
+        except Exception as e:
+            # e.g. 402 when the Beyond Presence plan is out of credits.
+            logger.error("Avatar failed, continuing with voice only: %s", e)
+            await avatar.aclose()
 
     # ── Start the session ──────────────────────────────────────────────
     await session.start(

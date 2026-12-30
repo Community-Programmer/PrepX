@@ -3,6 +3,15 @@ import { Link, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
+    AlertDialog,
+    AlertDialogCancel,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
     Plus,
     Play,
     BarChart3,
@@ -13,6 +22,7 @@ import {
     Loader2,
     AlertCircle,
     FileText,
+    Trash2,
 } from "lucide-react";
 
 const FASTAPI_URL = import.meta.env.VITE_FASTAPI_URL || "http://localhost:8000/api";
@@ -105,6 +115,9 @@ export default function InterviewsPage() {
     const [interviews, setInterviews] = useState<Interview[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [toDelete, setToDelete] = useState<Interview | null>(null);
+    const [isDeleting, setIsDeleting] = useState(false);
+    const [deleteError, setDeleteError] = useState<string | null>(null);
 
     useEffect(() => {
         fetchInterviews();
@@ -120,6 +133,30 @@ export default function InterviewsPage() {
             setError("Failed to load interviews. Make sure the backend is running.");
         } finally {
             setIsLoading(false);
+        }
+    };
+
+    const handleDelete = async () => {
+        if (!toDelete) return;
+        setIsDeleting(true);
+        setDeleteError(null);
+        try {
+            const res = await fetch(`${API_BASE}/${toDelete.id}`, {
+                method: "DELETE",
+                credentials: "include",
+            });
+            if (!res.ok) {
+                const body = await res.json().catch(() => null);
+                throw new Error(body?.detail || "Failed to delete the interview.");
+            }
+            setInterviews((prev) => prev.filter((i) => i.id !== toDelete.id));
+            setToDelete(null);
+        } catch (e) {
+            setDeleteError(
+                e instanceof Error ? e.message : "Failed to delete the interview."
+            );
+        } finally {
+            setIsDeleting(false);
         }
     };
 
@@ -358,21 +395,19 @@ export default function InterviewsPage() {
                                                             View Results
                                                         </Button>
                                                     )}
-                                                    {(interview.status === "published" ||
-                                                        interview.status === "completed" ||
-                                                        interview.status === "analyzed") && (
-                                                            <Button
-                                                                variant="outline"
-                                                                size="sm"
-                                                                className="gap-1.5 text-xs text-muted-foreground cursor-pointer"
-                                                                onClick={() =>
-                                                                    navigate(`/results?id=${interview.id}`)
-                                                                }
-                                                            >
-                                                                <BarChart3 className="h-3.5 w-3.5" />
-                                                                Analytics
-                                                            </Button>
-                                                        )}
+                                                    <Button
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className="text-muted-foreground hover:bg-red-500/10 hover:text-red-400 cursor-pointer"
+                                                        title="Delete interview"
+                                                        aria-label={`Delete interview: ${interview.job_title || "Untitled Interview"}`}
+                                                        onClick={() => {
+                                                            setDeleteError(null);
+                                                            setToDelete(interview);
+                                                        }}
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </Button>
                                                 </div>
                                             </div>
                                         </div>
@@ -383,6 +418,40 @@ export default function InterviewsPage() {
                     })}
                 </div>
             </div>
+
+            {/* Delete confirmation */}
+            <AlertDialog
+                open={toDelete !== null}
+                onOpenChange={(open) => {
+                    if (!open && !isDeleting) setToDelete(null);
+                }}
+            >
+                <AlertDialogContent className="dark text-foreground">
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Delete this interview?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                            "{toDelete?.job_title || "Untitled Interview"}" and its
+                            results will be permanently deleted. This cannot be undone.
+                        </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    {deleteError && (
+                        <p role="alert" className="text-sm text-red-400">
+                            {deleteError}
+                        </p>
+                    )}
+                    <AlertDialogFooter>
+                        <AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
+                        <Button
+                            className="bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+                            disabled={isDeleting}
+                            onClick={handleDelete}
+                        >
+                            {isDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
+                            {isDeleting ? "Deleting..." : "Delete"}
+                        </Button>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
         </div>
     );
 }

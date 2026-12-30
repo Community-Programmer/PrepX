@@ -1,3 +1,4 @@
+import logging
 import os
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from prompts import TUTOR_INSTRUCTIONS
 
 _ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(_ENV_PATH, override=True)
+
+logger = logging.getLogger("ai-tutor")
 
 
 class AITutor(Agent):
@@ -50,7 +53,12 @@ async def ai_tutor(ctx: agents.JobContext):
         api_key=os.getenv("BEY_API_KEY"),
     )
 
-    await avatar.start(session, room=ctx.room)
+    try:
+        await avatar.start(session, room=ctx.room)
+    except Exception as e:
+        # e.g. 402 when the Beyond Presence plan is out of credits.
+        logger.error("Avatar failed, continuing with voice only: %s", e)
+        await avatar.aclose()
 
     await session.start(
         room=ctx.room,

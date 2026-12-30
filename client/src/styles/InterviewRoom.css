@@ -294,6 +294,7 @@
 
 .interview-fullscreen .lk-control-bar .lk-disconnect-button {
     background: linear-gradient(135deg, #ef4444, #dc2626) !important;
+    color: #fff !important;
     border: none !important;
     border-radius: 10px !important;
     font-weight: 600 !important;
