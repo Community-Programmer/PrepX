@@ -35,7 +35,6 @@ const CONNECTION_DETAILS_ENDPOINT = `${FASTAPI_URL}/livekit/connection-details`;
 export default function InterviewRoomPage() {
   const [searchParams] = useSearchParams();
   const interviewId = searchParams.get('id');
-  const duration = parseInt(searchParams.get('duration') || '30', 10);
 
   const [preJoinChoices, setPreJoinChoices] = React.useState<LocalUserChoices | undefined>(
     undefined,
@@ -87,6 +86,7 @@ export default function InterviewRoomPage() {
           serverUrl: data.server_url,
           roomName: data.room_name,
           participantToken: data.participant_token,
+          remainingSeconds: data.remaining_seconds ?? 30 * 60,
           participantName: values.username || 'Candidate',
         });
       } catch (error) {
@@ -150,7 +150,6 @@ export default function InterviewRoomPage() {
         <VideoConferenceComponent
           connectionDetails={connectionDetails}
           userChoices={preJoinChoices}
-          duration={duration}
         />
       )}
     </main>
@@ -162,7 +161,6 @@ export default function InterviewRoomPage() {
 function VideoConferenceComponent(props: {
   userChoices: LocalUserChoices;
   connectionDetails: ConnectionDetails;
-  duration: number;
 }) {
   const navigate = useNavigate();
 
@@ -268,7 +266,7 @@ function VideoConferenceComponent(props: {
         <ProctorShield />
         <InterviewVideoConference
           SettingsComponent={SettingsMenu}
-          durationMinutes={props.duration}
+          timerSeconds={props.connectionDetails.remainingSeconds}
         />
         <RecordingIndicator />
       </RoomContext.Provider>

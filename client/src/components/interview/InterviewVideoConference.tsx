@@ -42,7 +42,7 @@ export interface InterviewVideoConferenceProps extends React.HTMLAttributes<HTML
     chatMessageEncoder?: MessageEncoder;
     chatMessageDecoder?: MessageDecoder;
     SettingsComponent?: React.ComponentType;
-    durationMinutes?: number;
+    timerSeconds?: number;
 }
 
 export function InterviewVideoConference({
@@ -50,7 +50,7 @@ export function InterviewVideoConference({
     chatMessageDecoder,
     chatMessageEncoder,
     SettingsComponent,
-    durationMinutes = 30,
+    timerSeconds = 30 * 60,
     ...props
 }: InterviewVideoConferenceProps) {
     const room = useRoomContext();
@@ -165,7 +165,7 @@ export function InterviewVideoConference({
                     onWidgetChange={widgetUpdate}
                 >
                     <div className="lk-video-conference-inner">
-                        <InterviewTimer durationMinutes={durationMinutes} />
+                        <InterviewTimer initialSeconds={timerSeconds} />
 
                         {!focusTrack ? (
                             <div className="lk-grid-layout-wrapper">

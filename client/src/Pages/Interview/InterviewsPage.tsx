@@ -370,7 +370,7 @@ export default function InterviewsPage() {
                                                             </Button>
                                                         </Link>
                                                     )}
-                                                    {interview.status === "published" && (
+                                                    {(interview.status === "published" || interview.status === "in_progress") && (
                                                         <Button
                                                             size="sm"
                                                             className="gap-1.5 text-xs bg-cyan-500 hover:bg-cyan-400 text-white cursor-pointer"
@@ -379,7 +379,7 @@ export default function InterviewsPage() {
                                                             }
                                                         >
                                                             <Play className="h-3.5 w-3.5" />
-                                                            Start Interview
+                                                            {interview.status === "in_progress" ? "Resume" : "Start Interview"}
                                                         </Button>
                                                     )}
                                                     {(interview.status === "completed" || interview.status === "analyzed") && (

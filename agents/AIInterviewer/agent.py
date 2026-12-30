@@ -17,6 +17,7 @@ import os
 import random
 import re
 import time
+import uuid
 from datetime import datetime, timezone
 from html import unescape
 from pathlib import Path
@@ -91,8 +92,18 @@ async def update_interview_status(
         client.close()
 
 
+def candidate_took_part(record: dict) -> bool:
+    """Whether the candidate answered or submitted anything in this record."""
+    return bool(
+        any(t.get("role") == "candidate" for t in record.get("transcript") or [])
+        or record.get("code_submissions")
+        or record.get("whiteboard_submissions")
+    )
+
+
 async def append_session_record(
     interview_id: str,
+    session_id: str,
     turns: list[dict],
     code_submissions: list[dict],
     whiteboard_submissions: list[dict],
@@ -103,6 +114,9 @@ async def append_session_record(
     A candidate can leave and rejoin; each join is a new room and a new agent
     job, so sessions are accumulated here and the report covers all of them.
     Timestamps are shifted by the time already spent in earlier sessions.
+
+    Each session is added once: a rejoin may already have recovered it from its
+    live checkpoint while the old agent job was still shutting down.
     """
     client = AsyncIOMotorClient(MONGODB_URI)
     db = client[DATABASE_NAME]
@@ -115,9 +129,10 @@ async def append_session_record(
             return [{**i, "timestamp": round(i.get("timestamp", 0) + offset, 1)} for i in items]
 
         await db.interviews.update_one(
-            {"_id": oid},
+            {"_id": oid, "session_record.session_ids": {"$ne": session_id}},
             {
                 "$push": {
+                    "session_record.session_ids": session_id,
                     "session_record.transcript": {"$each": shift(turns)},
                     "session_record.code_submissions": {"$each": shift(code_submissions)},
                     "session_record.whiteboard_submissions": {"$each": shift(whiteboard_submissions)},
@@ -125,10 +140,42 @@ async def append_session_record(
                 "$inc": {"session_record.duration_seconds": round(duration_seconds, 2)},
             },
         )
+        # Now part of the record, so the live copy is no longer needed.
+        await db.interviews.update_one(
+            {"_id": oid, "live_session.id": session_id}, {"$unset": {"live_session": ""}}
+        )
         doc = await db.interviews.find_one({"_id": oid}, {"session_record": 1})
         return (doc or {}).get("session_record") or {}
     finally:
         client.close()
+
+
+async def recover_previous_sessions(interview_id: str) -> tuple[dict, dict | None]:
+    """Return (record of earlier sessions, question still open on screen).
+
+    A session that was cut off never reached finalize(); all that is left of it
+    is the live checkpoint, which is folded into the record here.
+    """
+    client = AsyncIOMotorClient(MONGODB_URI)
+    try:
+        doc = await client[DATABASE_NAME].interviews.find_one(
+            {"_id": ObjectId(interview_id)}, {"session_record": 1, "live_session": 1}
+        ) or {}
+    finally:
+        client.close()
+
+    record = doc.get("session_record") or {}
+    live = doc.get("live_session") or {}
+    if candidate_took_part(live):
+        record = await append_session_record(
+            interview_id,
+            session_id=live["id"],
+            turns=live.get("transcript", []),
+            code_submissions=live.get("code_submissions", []),
+            whiteboard_submissions=live.get("whiteboard_submissions", []),
+            duration_seconds=live.get("duration_seconds", 0),
+        )
+    return record, live.get("open_question")
 
 
 # ── Session recorder ───────────────────────────────────────────────────────
@@ -143,17 +190,67 @@ class SessionRecorder:
     on, so the interview is guaranteed to be fully written by the time analysis
     starts. The recording is uploaded independently by LiveKit egress and
     triggers the separate video/proctoring pass.
+
+    Every change is also checkpointed to `live_session` on the interview, so a
+    session that dies without finalize() can still be resumed.
     """
 
     def __init__(self, interview_id: str | None) -> None:
         self._interview_id = interview_id
+        self._session_id = uuid.uuid4().hex
         self._started_at = time.monotonic()
+        self._open_question: dict[str, Any] | None = None
+        self._dirty = False
+        self._finalizing = False
+        self._save_task: asyncio.Task | None = None
         self.turns: list[dict[str, Any]] = []
         self.code_submissions: list[dict[str, Any]] = []
         self.whiteboard_submissions: list[dict[str, Any]] = []
 
     def _elapsed(self) -> float:
         return round(time.monotonic() - self._started_at, 2)
+
+    def _checkpoint(self) -> None:
+        """Save progress in the background; changes made meanwhile are batched."""
+        if not self._interview_id or self._finalizing:
+            return
+        self._dirty = True
+        if self._save_task is None or self._save_task.done():
+            self._save_task = asyncio.create_task(self._save_live())
+
+    async def _save_live(self) -> None:
+        client = AsyncIOMotorClient(MONGODB_URI)
+        try:
+            while self._dirty:
+                self._dirty = False
+                await client[DATABASE_NAME].interviews.update_one(
+                    # Never overwrite a newer session that already recovered this one.
+                    {
+                        "_id": ObjectId(self._interview_id),
+                        "session_record.session_ids": {"$ne": self._session_id},
+                    },
+                    {"$set": {"live_session": {
+                        "id": self._session_id,
+                        "transcript": self.turns,
+                        "code_submissions": self.code_submissions,
+                        "whiteboard_submissions": self.whiteboard_submissions,
+                        "duration_seconds": self._elapsed(),
+                        "open_question": self._open_question,
+                    }}},
+                )
+        except Exception as e:
+            logger.error("Could not save interview progress: %s", e)
+        finally:
+            client.close()
+
+    def set_open_question(self, topic: str, data: dict) -> None:
+        """Remember the question on the candidate's screen so a rejoin can restore it."""
+        self._open_question = {"topic": topic, "data": data}
+        self._checkpoint()
+
+    def _close_question(self, topic: str) -> None:
+        if self._open_question and self._open_question["topic"] == topic:
+            self._open_question = None
 
     def add_turn(self, role: str, text: str) -> None:
         # System/developer items are prompts, not something either side said.
@@ -170,6 +267,7 @@ class SessionRecorder:
                 "timestamp": self._elapsed(),
             }
         )
+        self._checkpoint()
 
     def add_code_submission(self, language: str, code: str, output: str) -> None:
         self.code_submissions.append(
@@ -181,6 +279,8 @@ class SessionRecorder:
                 "timestamp": self._elapsed(),
             }
         )
+        self._close_question("coding-question")
+        self._checkpoint()
 
     def add_whiteboard_submission(self, title: str, element_count: int) -> None:
         self.whiteboard_submissions.append(
@@ -191,6 +291,8 @@ class SessionRecorder:
                 "timestamp": self._elapsed(),
             }
         )
+        self._close_question("system-design-question")
+        self._checkpoint()
 
     async def finalize(self, recording_url: str | None) -> None:
         """Settle the interview status, then upload the transcript.
@@ -201,6 +303,11 @@ class SessionRecorder:
         if not self._interview_id:
             return
 
+        # Let a save in progress finish so it can't land after the final record.
+        self._finalizing = True
+        if self._save_task:
+            await self._save_task
+
         record: dict[str, Any] = {
             "transcript": self.turns,
             "code_submissions": self.code_submissions,
@@ -210,6 +317,7 @@ class SessionRecorder:
         try:
             record = await append_session_record(
                 self._interview_id,
+                session_id=self._session_id,
                 turns=self.turns,
                 code_submissions=self.code_submissions,
                 whiteboard_submissions=self.whiteboard_submissions,
@@ -219,11 +327,7 @@ class SessionRecorder:
             # Still report on this session rather than losing it altogether.
             logger.error("Could not combine with earlier sessions: %s", e)
 
-        took_part = (
-            any(t.get("role") == "candidate" for t in record.get("transcript", []))
-            or record.get("code_submissions")
-            or record.get("whiteboard_submissions")
-        )
+        took_part = candidate_took_part(record)
         try:
             if not took_part:
                 # Joined and left without answering anything — let them start again.
@@ -394,6 +498,39 @@ def build_system_prompt(interview: dict, platform: str = "web") -> str:
     return prompt
 
 
+def build_resume_context(interview: dict, record: dict) -> tuple[ChatContext, str]:
+    """Earlier conversation as chat history, plus instructions for continuing it."""
+    history = ChatContext()
+    for turn in record.get("transcript") or []:
+        history.add_message(
+            role="assistant" if turn.get("role") == "interviewer" else "user",
+            content=turn.get("text", ""),
+        )
+
+    settings = interview.get("interview_settings") or {}
+    try:
+        planned = float(settings.get("duration") or 30)
+    except ValueError:
+        planned = 30.0
+    minutes_left = max(0, round(planned - (record.get("duration_seconds") or 0) / 60))
+
+    note = (
+        "\n=== RESUMED INTERVIEW ===\n"
+        "This interview was interrupted and the candidate has just rejoined. The chat history is "
+        "the earlier part of this same interview. This overrides guideline 1: do not introduce "
+        "yourself or explain the format again, and do not repeat questions they already answered.\n"
+        f"About {minutes_left} minutes remain, so plan the rest of the interview around that.\n"
+    )
+    for sub in record.get("code_submissions") or []:
+        note += (
+            f"\nThe candidate already submitted this {sub.get('language', '')} code:\n"
+            f"{(sub.get('code') or '')[:3000]}\nOutput: {(sub.get('output') or '')[:500]}\n"
+        )
+    for sub in record.get("whiteboard_submissions") or []:
+        note += f"\nThe candidate already submitted a system design diagram for: {sub.get('question_title', '')}\n"
+    return history, note
+
+
 # ── LeetCode / Codeforces helpers ──────────────────────────────────────────
 
 LEETCODE_GRAPHQL_URL = "https://leetcode.com/graphql/"
@@ -555,12 +692,20 @@ def _parse_html(html: str) -> dict:
 
 # ── Agent class ────────────────────────────────────────────────────────────
 class InterviewAgent(Agent):
-    def __init__(self, interview: dict, chat_ctx: ChatContext | None = None, platform: str = "web") -> None:
+    def __init__(
+        self,
+        interview: dict,
+        recorder: SessionRecorder,
+        chat_ctx: ChatContext | None = None,
+        platform: str = "web",
+        resume_note: str = "",
+    ) -> None:
         self._interview = interview
+        self._recorder = recorder
         self._interview_id = str(interview["_id"])
         self._mobile = platform in MOBILE_PLATFORMS
         super().__init__(
-            instructions=build_system_prompt(interview, platform),
+            instructions=build_system_prompt(interview, platform) + resume_note,
             chat_ctx=chat_ctx,
         )
 
@@ -629,6 +774,7 @@ class InterviewAgent(Agent):
         await job_ctx.room.local_participant.publish_data(
             payload, reliable=True, topic="coding-question"
         )
+        self._recorder.set_open_question("coding-question", question_data)
 
         tags_str = ", ".join(question.get("tags", [])[:5])
         logger.info("Sent %s question: %s", platform, question["title"])
@@ -696,6 +842,7 @@ class InterviewAgent(Agent):
         await job_ctx.room.local_participant.publish_data(
             payload, reliable=True, topic="coding-question"
         )
+        self._recorder.set_open_question("coding-question", question_data)
 
         logger.info("Sent coding question: %s", title)
         return f"Coding question '{title}' has been sent to the candidate's screen. Tell them to {self._where_question()}."
@@ -775,6 +922,7 @@ class InterviewAgent(Agent):
         await job_ctx.room.local_participant.publish_data(
             payload, reliable=True, topic="system-design-question"
         )
+        self._recorder.set_open_question("system-design-question", question_data)
 
         logger.info("Sent system design question: %s", title)
         return (
@@ -896,6 +1044,20 @@ async def interview_agent(ctx: agents.JobContext):
 
     recorder = SessionRecorder(interview_id if interview else None)
 
+    # ── Pick up where an interrupted session left off ──────────────────
+    resumed = False
+    resume_note = ""
+    open_question: dict | None = None
+    if interview:
+        try:
+            earlier, open_question = await recover_previous_sessions(interview_id)
+            if candidate_took_part(earlier):
+                initial_ctx, resume_note = build_resume_context(interview, earlier)
+                resumed = True
+                logger.info("Resuming interview %s with %d earlier turns", interview_id, len(earlier.get("transcript", [])))
+        except Exception:
+            logger.exception("Could not load earlier sessions of %s; starting fresh", interview_id)
+
     # ── Build the AgentSession ─────────────────────────────────────────
     session = AgentSession(
         stt="deepgram/nova-3",
@@ -929,8 +1091,10 @@ async def interview_agent(ctx: agents.JobContext):
         room=ctx.room,
         agent=InterviewAgent(
             interview=interview or {"_id": "demo"},
+            recorder=recorder,
             chat_ctx=initial_ctx,
             platform=platform,
+            resume_note=resume_note,
         ),
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(
@@ -1064,7 +1228,30 @@ async def interview_agent(ctx: agents.JobContext):
     ctx.add_shutdown_callback(_on_shutdown)
 
     # ── Opening greeting ───────────────────────────────────────────────
-    if interview:
+    if resumed:
+        on_screen = ""
+        if open_question:
+            # The question panel is empty after a rejoin; show it again.
+            await ctx.room.local_participant.publish_data(
+                json.dumps(open_question["data"]).encode("utf-8"),
+                reliable=True,
+                topic=open_question["topic"],
+            )
+            recorder.set_open_question(open_question["topic"], open_question["data"])
+            title = open_question["data"].get("question", {}).get("title", "")
+            on_screen = (
+                f"The unfinished question '{title}' is back on their screen; anything they had "
+                "typed or drawn was lost, so ask them to continue with it. "
+            )
+        await session.generate_reply(
+            instructions=(
+                "The candidate has just rejoined after an interruption. Welcome them back in one short "
+                "sentence without introducing yourself, briefly say what you were discussing, and "
+                f"continue from exactly that point. {on_screen}"
+                "If your last question was not answered, ask it again; otherwise move on to the next one."
+            ),
+        )
+    elif interview:
         job = interview.get("job_details") or {}
         await session.generate_reply(
             instructions=(

@@ -314,6 +314,22 @@ AVATAR_IDS: dict[str, str] = {
 }
 
 
+def _remaining_seconds(interview: dict) -> int:
+    """Interview time left, after what earlier sessions already used."""
+    try:
+        planned = float((interview.get("interview_settings") or {}).get("duration") or 30) * 60
+    except ValueError:
+        planned = 30 * 60
+    used = 0.0
+    # live_session is a session that was cut off before the agent could close it.
+    for record in (interview.get("session_record") or {}, interview.get("live_session") or {}):
+        answered = any(t.get("role") == "candidate" for t in record.get("transcript") or [])
+        # Joining without answering anything doesn't use up the candidate's time.
+        if answered or record.get("code_submissions") or record.get("whiteboard_submissions"):
+            used += record.get("duration_seconds") or 0
+    return max(0, round(planned - used))
+
+
 @livekit_router.post("/connection-details", status_code=201)
 async def connection_details(request: ConnectionDetailsRequest):
     """Standard LiveKit token endpoint.
@@ -410,6 +426,7 @@ async def connection_details(request: ConnectionDetailsRequest):
             "server_url": livekit_url,
             "participant_token": participant_token,
             "room_name": room_name,
+            "remaining_seconds": _remaining_seconds(interview) if interview else None,
         },
     )
 

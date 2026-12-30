@@ -24,4 +24,6 @@ export type ConnectionDetails = {
   roomName: string;
   participantName: string;
   participantToken: string;
+  /** Interview time left, excluding time used before an interruption. */
+  remainingSeconds: number;
 };

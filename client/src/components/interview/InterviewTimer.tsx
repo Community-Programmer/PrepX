@@ -1,12 +1,12 @@
 import React from 'react';
 
 interface InterviewTimerProps {
-    durationMinutes: number;
+    initialSeconds: number;
     onTimeUp?: () => void;
 }
 
-export function InterviewTimer({ durationMinutes, onTimeUp }: InterviewTimerProps) {
-    const [secondsLeft, setSecondsLeft] = React.useState(durationMinutes * 60);
+export function InterviewTimer({ initialSeconds, onTimeUp }: InterviewTimerProps) {
+    const [secondsLeft, setSecondsLeft] = React.useState(initialSeconds);
 
     React.useEffect(() => {
         if (secondsLeft <= 0) {
