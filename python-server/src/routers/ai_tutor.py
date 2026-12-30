@@ -7,7 +7,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, HTTPException
-from livekit.api import AccessToken, VideoGrants
+from livekit.api import AccessToken, RoomAgentDispatch, RoomConfiguration, VideoGrants
 
 # Ensure .env is loaded
 load_dotenv(Path(__file__).resolve().parent.parent.parent / ".env", override=True)
@@ -47,6 +47,10 @@ async def get_connection_details():
                 can_subscribe=True,
                 can_update_own_metadata=True,
             )
+        )
+        # Must match agent_name in agents/AITutor/agent.py.
+        .with_room_config(
+            RoomConfiguration(agents=[RoomAgentDispatch(agent_name="ai-tutor")])
         )
     )
 

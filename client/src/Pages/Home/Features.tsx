@@ -70,7 +70,7 @@ const Features = () => {
             </span>
           </h2>
           <p className="text-base text-zinc-400 md:text-lg">
-            From mock interviews to career planning, PrepX gives you an unfair advantage
+            From mock interviews to career planning, Prepx gives you an unfair advantage
             in your job search journey.
           </p>
         </div>

@@ -75,14 +75,14 @@ const Signup = () => {
           {/* Logo */}
           <Link to="/" className="mb-10 inline-flex items-center gap-2">
             <span className="text-xl font-bold tracking-tight text-white">
-              Prep<span className="text-cyan-400">X</span>
+              Prep<span className="text-cyan-400">x</span>
             </span>
           </Link>
 
           {/* Heading */}
           <h1 className="mb-2 text-3xl font-bold text-white">Create account</h1>
           <p className="mb-8 text-sm text-zinc-400">
-            Join PrepX and start acing your interviews today.
+            Join Prepx and start acing your interviews today.
           </p>
 
           {/* Error message */}
@@ -279,7 +279,7 @@ const Signup = () => {
               <span className="text-zinc-400">to career success.</span>
             </h2>
             <p className="mb-8 text-sm text-zinc-500">
-              Join thousands of professionals who trust PrepX.
+              Join thousands of professionals who trust Prepx.
             </p>
           </motion.div>
 

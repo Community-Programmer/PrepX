@@ -16,10 +16,13 @@ import logging
 import os
 import random
 import re
+import time
+from datetime import datetime, timezone
 from html import unescape
 from pathlib import Path
 from typing import Any
 
+import boto3
 import httpx
 from bson import ObjectId
 from dotenv import load_dotenv
@@ -88,8 +91,265 @@ async def update_interview_status(
         client.close()
 
 
+async def append_session_record(
+    interview_id: str,
+    turns: list[dict],
+    code_submissions: list[dict],
+    whiteboard_submissions: list[dict],
+    duration_seconds: float,
+) -> dict:
+    """Append one session's record to the interview and return the combined record.
+
+    A candidate can leave and rejoin; each join is a new room and a new agent
+    job, so sessions are accumulated here and the report covers all of them.
+    Timestamps are shifted by the time already spent in earlier sessions.
+    """
+    client = AsyncIOMotorClient(MONGODB_URI)
+    db = client[DATABASE_NAME]
+    try:
+        oid = ObjectId(interview_id)
+        prev = await db.interviews.find_one({"_id": oid}, {"session_record": 1}) or {}
+        offset = (prev.get("session_record") or {}).get("duration_seconds", 0) or 0
+
+        def shift(items: list[dict]) -> list[dict]:
+            return [{**i, "timestamp": round(i.get("timestamp", 0) + offset, 1)} for i in items]
+
+        await db.interviews.update_one(
+            {"_id": oid},
+            {
+                "$push": {
+                    "session_record.transcript": {"$each": shift(turns)},
+                    "session_record.code_submissions": {"$each": shift(code_submissions)},
+                    "session_record.whiteboard_submissions": {"$each": shift(whiteboard_submissions)},
+                },
+                "$inc": {"session_record.duration_seconds": round(duration_seconds, 2)},
+            },
+        )
+        doc = await db.interviews.find_one({"_id": oid}, {"session_record": 1})
+        return (doc or {}).get("session_record") or {}
+    finally:
+        client.close()
+
+
+# ── Session recorder ───────────────────────────────────────────────────────
+class SessionRecorder:
+    """Accumulates everything the report needs, then ships it to S3.
+
+    The transcript is captured from the agent's own STT/LLM stream, which knows
+    exactly who said what — far better than re-transcribing the mixed-down
+    recording afterwards.
+
+    `transcript.json` is uploaded LAST and is what the report Lambda triggers
+    on, so the interview is guaranteed to be fully written by the time analysis
+    starts. The recording is uploaded independently by LiveKit egress and
+    triggers the separate video/proctoring pass.
+    """
+
+    def __init__(self, interview_id: str | None) -> None:
+        self._interview_id = interview_id
+        self._started_at = time.monotonic()
+        self.turns: list[dict[str, Any]] = []
+        self.code_submissions: list[dict[str, Any]] = []
+        self.whiteboard_submissions: list[dict[str, Any]] = []
+
+    def _elapsed(self) -> float:
+        return round(time.monotonic() - self._started_at, 2)
+
+    def add_turn(self, role: str, text: str) -> None:
+        # System/developer items are prompts, not something either side said.
+        if role not in ("assistant", "user"):
+            return
+        text = (text or "").strip()
+        if not text:
+            return
+        self.turns.append(
+            {
+                # The agent is the interviewer; the user is the candidate.
+                "role": "interviewer" if role == "assistant" else "candidate",
+                "text": text,
+                "timestamp": self._elapsed(),
+            }
+        )
+
+    def add_code_submission(self, language: str, code: str, output: str) -> None:
+        self.code_submissions.append(
+            {
+                "language": language,
+                "code": code,
+                "output": output,
+                "submitted_at": datetime.now(timezone.utc).isoformat(),
+                "timestamp": self._elapsed(),
+            }
+        )
+
+    def add_whiteboard_submission(self, title: str, element_count: int) -> None:
+        self.whiteboard_submissions.append(
+            {
+                "question_title": title,
+                "element_count": element_count,
+                "submitted_at": datetime.now(timezone.utc).isoformat(),
+                "timestamp": self._elapsed(),
+            }
+        )
+
+    async def finalize(self, recording_url: str | None) -> None:
+        """Settle the interview status, then upload the transcript.
+
+        Runs however the session ended — the end_interview tool, a closed tab
+        or the clock running out — so nothing is left stuck at in_progress.
+        """
+        if not self._interview_id:
+            return
+
+        record: dict[str, Any] = {
+            "transcript": self.turns,
+            "code_submissions": self.code_submissions,
+            "whiteboard_submissions": self.whiteboard_submissions,
+            "duration_seconds": self._elapsed(),
+        }
+        try:
+            record = await append_session_record(
+                self._interview_id,
+                turns=self.turns,
+                code_submissions=self.code_submissions,
+                whiteboard_submissions=self.whiteboard_submissions,
+                duration_seconds=record["duration_seconds"],
+            ) or record
+        except Exception as e:
+            # Still report on this session rather than losing it altogether.
+            logger.error("Could not combine with earlier sessions: %s", e)
+
+        took_part = (
+            any(t.get("role") == "candidate" for t in record.get("transcript", []))
+            or record.get("code_submissions")
+            or record.get("whiteboard_submissions")
+        )
+        try:
+            if not took_part:
+                # Joined and left without answering anything — let them start again.
+                await update_interview_status(self._interview_id, "published")
+                logger.info("Interview %s: no candidate input, reset to published", self._interview_id)
+                return
+            # Before the upload: the upload triggers the report, which sets "analyzed".
+            await update_interview_status(
+                self._interview_id, "completed", extra={"ended_at": datetime.now(timezone.utc)}
+            )
+        except Exception as e:
+            logger.error("Failed to update interview status: %s", e)
+            if not took_part:
+                return
+
+        await self.upload(record, recording_url)
+
+    async def upload(self, record: dict[str, Any], recording_url: str | None) -> bool:
+        """Write transcript.json to S3. Returns True on success."""
+        aws_key = os.getenv("AWS_ACCESS_KEY")
+        aws_secret = os.getenv("AWS_SECRET_KEY")
+        aws_bucket = os.getenv("BUCKET_NAME")
+        aws_region = os.getenv("AWS_REGION", "ap-south-1")
+
+        if not (aws_key and aws_secret and aws_bucket):
+            logger.warning("AWS not configured — transcript not uploaded, no report will run")
+            return False
+
+        payload = {
+            "interview_id": self._interview_id,
+            "duration_seconds": record.get("duration_seconds", 0),
+            "recording_url": recording_url,
+            "transcript": record.get("transcript", []),
+            "code_submissions": record.get("code_submissions", []),
+            "whiteboard_submissions": record.get("whiteboard_submissions", []),
+        }
+        key = f"interviews/{self._interview_id}/transcript.json"
+
+        def _put() -> None:
+            s3 = boto3.client(
+                "s3",
+                region_name=aws_region,
+                aws_access_key_id=aws_key,
+                aws_secret_access_key=aws_secret,
+            )
+            s3.put_object(
+                Bucket=aws_bucket,
+                Key=key,
+                Body=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                ContentType="application/json",
+            )
+
+        try:
+            # boto3 is blocking; keep it off the event loop.
+            await asyncio.to_thread(_put)
+        except Exception as e:
+            logger.error("Failed to upload transcript to s3://%s/%s: %s", aws_bucket, key, e)
+            return False
+
+        logger.info(
+            "Transcript uploaded to s3://%s/%s (%d turns, %d code, %d whiteboard)",
+            aws_bucket, key, len(payload["transcript"]),
+            len(payload["code_submissions"]), len(payload["whiteboard_submissions"]),
+        )
+        return True
+
+
 # ── System prompt builder ──────────────────────────────────────────────────
-def build_system_prompt(interview: dict) -> str:
+MOBILE_PLATFORMS = {"android", "ios"}
+
+
+def _ui_instructions(platform: str) -> str:
+    """How the candidate's screen works — differs between the web app and the mobile app."""
+    if platform in MOBILE_PLATFORMS:
+        return (
+            "=== CANDIDATE'S DEVICE ===\n"
+            "The candidate is using the PrepX mobile app on a phone. There is NO screen sharing on mobile: "
+            "never ask them to share their screen and never call request_screen_share.\n"
+            "The bottom of their screen has buttons labelled Question, Code, Whiteboard and Transcript.\n\n"
+            "=== CODING ROUND INSTRUCTIONS ===\n"
+            "10. During the interview, you MUST present at least one coding challenge using the fetch_and_send_coding_question tool.\n"
+            "    This tool fetches a real problem matching the configured difficulty and sends it to the candidate's phone.\n"
+            "    You can also use send_coding_question to create a custom question if needed.\n"
+            "11. After sending the question, tell the candidate to tap the Question button to read it and the Code button to open the editor.\n"
+            "    They can tap Run to test their code, and Submit to send it to you.\n"
+            "12. When the candidate submits their code, you will receive it. Review it thoroughly: correctness, time/space complexity,\n"
+            "    code quality, edge cases, and suggest improvements.\n"
+            "13. Typing code on a phone is slow — be patient, keep follow-ups short while they type, and accept concise solutions.\n\n"
+            "=== SYSTEM DESIGN ROUND INSTRUCTIONS ===\n"
+            "14. For senior or system design focused roles, also present a system design challenge using the send_system_design_question tool.\n"
+            "    Tell the candidate to tap the Whiteboard button, sketch boxes and arrows, and tap Submit diagram.\n"
+            "    - For medium: design a URL shortener, rate limiter, or notification system\n"
+            "    - For hard: design Twitter feed, YouTube, or a distributed cache\n"
+            "15. Include specific requirements (e.g., handle 1M DAU, low latency reads) and optional hints.\n"
+            "16. A phone sketch will be rough — weigh their spoken explanation of trade-offs, scaling and failure modes heavily.\n"
+            "17. When the candidate submits their diagram, discuss the architecture they drew.\n"
+        )
+    return (
+        "=== CODING ROUND INSTRUCTIONS ===\n"
+        "10. During the interview, you MUST present at least one coding challenge using the fetch_and_send_coding_question tool.\n"
+        "    This tool fetches a real problem matching the configured difficulty level.\n"
+        "    The question will be automatically sent to the candidate's screen.\n"
+        "    You can also still use send_coding_question to create custom questions if needed.\n"
+        "11. Before presenting the coding question, ask the candidate to share their screen using the request_screen_share tool.\n"
+        "12. After sending the question, tell the candidate they can use the code editor panel on the right side of the screen.\n"
+        "    Tell them they can run their code and when they are done, they can submit it using the Submit button.\n"
+        "13. When the candidate submits their code, you will receive it. Review the code thoroughly and provide feedback on:\n"
+        "    - Correctness: Does the code produce the right output?\n"
+        "    - Time/space complexity\n"
+        "    - Code quality and readability\n"
+        "    - Edge case handling\n"
+        "    - Suggest improvements if any\n"
+        "14. Discuss the candidate's approach and thought process verbally while they code.\n\n"
+        "=== SYSTEM DESIGN ROUND INSTRUCTIONS ===\n"
+        "15. For senior or system design focused roles, also present a system design challenge using the send_system_design_question tool.\n"
+        "    This opens a whiteboard (Excalidraw) where the candidate can draw their architecture.\n"
+        "    - For medium: design a URL shortener, rate limiter, or notification system\n"
+        "    - For hard: design Twitter feed, YouTube, or a distributed cache\n"
+        "16. Include specific requirements (e.g., handle 1M DAU, low latency reads) and optional hints.\n"
+        "17. While the candidate draws, discuss their thought process. Ask about trade-offs, scaling, and failure modes.\n"
+        "18. When the candidate submits their diagram, acknowledge it and discuss the architecture they drew.\n"
+        "    Comment on component choices, data flow, potential bottlenecks, and scaling strategies.\n"
+    )
+
+
+def build_system_prompt(interview: dict, platform: str = "web") -> str:
     job = interview.get("job_details") or {}
     ctx = interview.get("interview_context") or {}
     settings = interview.get("interview_settings") or {}
@@ -122,30 +382,8 @@ def build_system_prompt(interview: dict) -> str:
         "7. Near the end, ask if the candidate has questions about the role.\n"
         "8. Close professionally.\n"
         f"9. Conduct the interview in {language}.\n\n"
-        "=== CODING ROUND INSTRUCTIONS ===\n"
-        "10. During the interview, you MUST present at least one coding challenge using the fetch_and_send_coding_question tool.\n"
-        f"    This tool fetches a real problem from {coding_platform.capitalize()} matching the {difficulty} difficulty level.\n"
-        "    The question will be automatically sent to the candidate's screen.\n"
-        "    You can also still use send_coding_question to create custom questions if needed.\n"
-        "11. Before presenting the coding question, ask the candidate to share their screen using the request_screen_share tool.\n"
-        "12. After sending the question, tell the candidate they can use the code editor panel on the right side of the screen.\n"
-        "    Tell them they can run their code and when they are done, they can submit it using the Submit button.\n"
-        "13. When the candidate submits their code, you will receive it. Review the code thoroughly and provide feedback on:\n"
-        "    - Correctness: Does the code produce the right output?\n"
-        "    - Time/space complexity\n"
-        "    - Code quality and readability\n"
-        "    - Edge case handling\n"
-        "    - Suggest improvements if any\n"
-        "14. Discuss the candidate's approach and thought process verbally while they code.\n\n"
-        "=== SYSTEM DESIGN ROUND INSTRUCTIONS ===\n"
-        "15. For senior or system design focused roles, also present a system design challenge using the send_system_design_question tool.\n"
-        "    This opens a whiteboard (Excalidraw) where the candidate can draw their architecture.\n"
-        "    - For medium: design a URL shortener, rate limiter, or notification system\n"
-        "    - For hard: design Twitter feed, YouTube, or a distributed cache\n"
-        "16. Include specific requirements (e.g., handle 1M DAU, low latency reads) and optional hints.\n"
-        "17. While the candidate draws, discuss their thought process. Ask about trade-offs, scaling, and failure modes.\n"
-        "18. When the candidate submits their diagram, acknowledge it and discuss the architecture they drew.\n"
-        "    Comment on component choices, data flow, potential bottlenecks, and scaling strategies.\n"
+        + _ui_instructions(platform)
+        + "\nWhen the time is nearly up or the candidate wants to stop, close professionally and then call the end_interview tool.\n"
     )
 
     if additional_context:
@@ -317,13 +555,18 @@ def _parse_html(html: str) -> dict:
 
 # ── Agent class ────────────────────────────────────────────────────────────
 class InterviewAgent(Agent):
-    def __init__(self, interview: dict, chat_ctx: ChatContext | None = None) -> None:
+    def __init__(self, interview: dict, chat_ctx: ChatContext | None = None, platform: str = "web") -> None:
         self._interview = interview
         self._interview_id = str(interview["_id"])
+        self._mobile = platform in MOBILE_PLATFORMS
         super().__init__(
-            instructions=build_system_prompt(interview),
+            instructions=build_system_prompt(interview, platform),
             chat_ctx=chat_ctx,
         )
+
+    def _where_question(self) -> str:
+        return "tap the Question button to read it and the Code button to solve it" if self._mobile \
+            else "check the Question panel on the left side and use the code editor to solve it"
 
     @function_tool()
     async def end_interview(self, context: RunContext) -> str:
@@ -395,7 +638,7 @@ class InterviewAgent(Agent):
             f"Difficulty: {question['difficulty']}\n"
             f"Tags: {tags_str}\n"
             f"URL: {question.get('url', '')}\n\n"
-            f"Tell the candidate to check the Question panel on the left side and use the code editor to solve it."
+            f"Tell the candidate to {self._where_question()}."
         )
 
     @function_tool()
@@ -455,12 +698,18 @@ class InterviewAgent(Agent):
         )
 
         logger.info("Sent coding question: %s", title)
-        return f"Coding question '{title}' has been sent to the candidate's screen. Tell them to check the Question panel on the left side."
+        return f"Coding question '{title}' has been sent to the candidate's screen. Tell them to {self._where_question()}."
 
     @function_tool()
     async def request_screen_share(self, context: RunContext) -> str:
         """Ask the candidate to share their screen. Call this before the coding round so you can see the candidate's code editor.
         This sends a notification to the candidate's screen asking them to share."""
+        if self._mobile:
+            return (
+                "The candidate is on the mobile app, which cannot share its screen. Do not ask again. "
+                "They will send their code to you with the Submit button in the Code editor."
+            )
+
         job_ctx = get_job_context()
         if not job_ctx:
             return "Failed: no job context"
@@ -530,7 +779,9 @@ class InterviewAgent(Agent):
         logger.info("Sent system design question: %s", title)
         return (
             f"System design question '{title}' has been sent to the candidate's whiteboard. "
-            "Tell them to use the Whiteboard panel to draw their architecture. "
+            + ("Tell them to tap the Whiteboard button to draw their architecture. " if self._mobile
+               else "Tell them to use the Whiteboard panel to draw their architecture. ")
+            +
             "They can use shapes, arrows, and text to illustrate components like servers, databases, caches, load balancers, etc. "
             "When they're done, they can click 'Submit Diagram' to send it to you."
         )
@@ -586,16 +837,27 @@ async def interview_agent(ctx: agents.JobContext):
     use_avatar = interview_mode == "3d-avatar"
     logger.info("interview_mode=%s  use_avatar=%s", interview_mode, use_avatar)
 
+    # ── Who joined, and from which client ──────────────────────────────
+    # The Android app sets participant attribute platform=android; the web client sets none.
+    await ctx.connect()
+    candidate = await ctx.wait_for_participant()
+    platform = (candidate.attributes or {}).get("platform", "web").lower()
+    logger.info("candidate=%s platform=%s", candidate.identity, platform)
+
     # ── Start recording (Room Composite Egress → S3) ──────────────────
+    # The `interview-report` Lambda picks up interviews/<id>/recording.mp4 for
+    # proctoring and interviews/<id>/transcript.json for the written report.
     egress_info = None
     aws_key = os.getenv("AWS_ACCESS_KEY")
     aws_secret = os.getenv("AWS_SECRET_KEY")
     aws_region = os.getenv("AWS_REGION", "ap-south-1")
     aws_bucket = os.getenv("BUCKET_NAME")
+    file_prefix = f"interviews/{interview_id}"
+    recording_url = f"s3://{aws_bucket}/{file_prefix}/recording.mp4" if aws_bucket else None
 
-    if aws_key and aws_secret and aws_bucket:
+    # Only real interviews are recorded — demo rooms have nothing to report on.
+    if aws_key and aws_secret and aws_bucket and interview:
         try:
-            file_prefix = f"interviews/{interview_id or ctx.room.name}"
             egress_req = api.RoomCompositeEgressRequest(
                 room_name=ctx.room.name,
                 audio_only=not use_avatar,
@@ -603,6 +865,9 @@ async def interview_agent(ctx: agents.JobContext):
                     api.EncodedFileOutput(
                         file_type=api.EncodedFileType.MP4,
                         filepath=f"{file_prefix}/recording.mp4",
+                        # Without this LiveKit also writes recording.mp4.json,
+                        # which would fire the report Lambda a second time.
+                        disable_manifest=True,
                         s3=api.S3Upload(
                             bucket=aws_bucket,
                             region=aws_region,
@@ -617,27 +882,37 @@ async def interview_agent(ctx: agents.JobContext):
             await lkapi.aclose()
             logger.info("egress started  egress_id=%s", egress_info.egress_id)
 
-            if interview_id:
-                s3_url = f"s3://{aws_bucket}/{file_prefix}/recording.mp4"
-                await update_interview_status(
-                    interview_id,
-                    "in_progress",
-                    extra={"recording_url": s3_url, "egress_id": egress_info.egress_id},
-                )
+            await update_interview_status(
+                interview_id,
+                "in_progress",
+                extra={"recording_url": recording_url, "egress_id": egress_info.egress_id},
+            )
         except Exception as e:
             logger.error("failed to start egress: %s", e)
     else:
-        logger.warning("AWS credentials not configured — skipping recording")
+        logger.warning("AWS credentials not configured or no interview — skipping recording")
+    if egress_info is None:
+        recording_url = None
+
+    recorder = SessionRecorder(interview_id if interview else None)
 
     # ── Build the AgentSession ─────────────────────────────────────────
     session = AgentSession(
         stt="deepgram/nova-3",
-        llm=google.LLM(model="gemini-2.5-flash"),
+        llm=google.LLM(model=os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite"),
         tts="cartesia/sonic-3:9626c31c-bec5-4cca-baa8-f8ba9e84c8bc",
         vad=silero.VAD.load(),
         turn_detection=MultilingualModel(),
         preemptive_generation=True,
     )
+
+    # Capture every finalised turn for the post-interview report.
+    @session.on("conversation_item_added")
+    def _on_conversation_item(ev) -> None:
+        try:
+            recorder.add_turn(ev.item.role, ev.item.text_content or "")
+        except Exception as e:
+            logger.debug("Could not record conversation item: %s", e)
 
     # ── Start Beyond Presence avatar (if 3d-avatar mode) ──────────────
     if use_avatar:
@@ -650,6 +925,7 @@ async def interview_agent(ctx: agents.JobContext):
         agent=InterviewAgent(
             interview=interview or {"_id": "demo"},
             chat_ctx=initial_ctx,
+            platform=platform,
         ),
         room_options=room_io.RoomOptions(
             audio_input=room_io.AudioInputOptions(
@@ -671,6 +947,7 @@ async def interview_agent(ctx: agents.JobContext):
                 output = submission.get("output", "")
 
                 logger.info("Received code submission (%s): %d chars", lang, len(code))
+                recorder.add_code_submission(lang, code, output)
 
                 asyncio.ensure_future(
                     session.generate_reply(
@@ -696,6 +973,8 @@ async def interview_agent(ctx: agents.JobContext):
                 question_title = submission.get("questionTitle", "System Design")
 
                 logger.info("Received whiteboard submission for '%s': %d elements", question_title, element_count)
+                # The image itself is not stored; the interviewer's spoken review lands in the transcript.
+                recorder.add_whiteboard_submission(question_title, element_count)
 
                 async def _inject_image_and_evaluate():
                     if image_b64 and session.current_agent:
@@ -746,7 +1025,9 @@ async def interview_agent(ctx: agents.JobContext):
             await session.aclose()
         except Exception as e:
             logger.debug("Session close: %s", e)
-        # Stop egress recording
+
+        # Stop egress recording — LiveKit then uploads recording.mp4, which
+        # independently triggers the proctoring pass.
         if egress_info:
             try:
                 lkapi = api.LiveKitAPI()
@@ -754,8 +1035,16 @@ async def interview_agent(ctx: agents.JobContext):
                     api.StopEgressRequest(egress_id=egress_info.egress_id)
                 )
                 await lkapi.aclose()
-            except Exception:
-                pass
+            except Exception as e:
+                logger.error("Failed to stop egress: %s", e)
+
+        # Last: the transcript upload is what triggers report generation, so
+        # everything above must already be settled.
+        try:
+            await recorder.finalize(recording_url)
+        except Exception:
+            logger.exception("Failed to finalize interview %s", interview_id)
+
         # Delete the room
         try:
             lkapi = api.LiveKitAPI()

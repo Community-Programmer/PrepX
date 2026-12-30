@@ -3,7 +3,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from livekit import agents
-from livekit.agents import AgentSession, Agent, RoomInputOptions
+from google.genai import types
+from livekit.agents import AgentServer, AgentSession, Agent, room_io
 from livekit.plugins import google, noise_cancellation, bey
 from livekit.agents import BackgroundAudioPlayer, AudioConfig, BuiltinAudioClip
 
@@ -22,12 +23,25 @@ class AITutor(Agent):
         )
 
 
-async def entrypoint(ctx: agents.JobContext):
+server = AgentServer()
+
+
+# Named, so it only joins rooms whose token asks for it (see
+# python-server/src/routers/ai_tutor.py). Unnamed agents join every new room.
+@server.rtc_session(agent_name="ai-tutor")
+async def ai_tutor(ctx: agents.JobContext):
     load_dotenv(_ENV_PATH, override=True)
 
     session = AgentSession(
         llm=google.realtime.RealtimeModel(
+            # Set explicitly: the plugin's default is a legacy preview model that
+            # drops the connection with error 1007 and skips tool calls.
+            model=os.getenv("TUTOR_LIVE_MODEL", "gemini-live-1"),
             voice="Puck",
+            # Fastest replies; higher levels think before speaking.
+            thinking_config=types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel.MINIMAL,
+            ),
         ),
     )
 
@@ -41,9 +55,11 @@ async def entrypoint(ctx: agents.JobContext):
     await session.start(
         room=ctx.room,
         agent=AITutor(),
-        room_input_options=RoomInputOptions(
-            noise_cancellation=noise_cancellation.BVC(),
-            video_enabled=True,
+        room_options=room_io.RoomOptions(
+            audio_input=room_io.AudioInputOptions(
+                noise_cancellation=noise_cancellation.BVC(),
+            ),
+            video_input=True,
         ),
     )
 
@@ -63,4 +79,4 @@ async def entrypoint(ctx: agents.JobContext):
 
 
 if __name__ == "__main__":
-    agents.cli.run_app(agents.WorkerOptions(entrypoint_fnc=entrypoint))
+    agents.cli.run_app(server)

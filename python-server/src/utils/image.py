@@ -33,6 +33,18 @@ def is_image_data(b64data: str) -> bool:
         return False
 
 
+def shrink_for_model(b64: str, max_side: int = 1024) -> str:
+    """Return a JPEG copy no larger than *max_side*, keeping the aspect ratio."""
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+        img.thumbnail((max_side, max_side), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+        return base64.b64encode(buf.getvalue()).decode("utf-8")
+    except Exception:
+        return b64
+
+
 def resize_base64_image(b64: str, size: tuple[int, int] = (300, 200)) -> str:
     """Resize a base64 image to *size* and return the new base64 string."""
     try:

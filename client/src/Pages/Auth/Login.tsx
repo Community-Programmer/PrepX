@@ -69,14 +69,14 @@ const Login = () => {
           {/* Logo */}
           <Link to="/" className="mb-10 inline-flex items-center gap-2">
             <span className="text-xl font-bold tracking-tight text-white">
-              Prep<span className="text-cyan-400">X</span>
+              Prep<span className="text-cyan-400">x</span>
             </span>
           </Link>
 
           {/* Heading */}
           <h1 className="mb-2 text-3xl font-bold text-white">Welcome back!</h1>
           <p className="mb-8 text-sm text-zinc-400">
-            Login to PrepX to continue to your dashboard.
+            Login to Prepx to continue to your dashboard.
           </p>
 
           {/* Error message */}

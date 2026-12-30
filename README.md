@@ -14,7 +14,7 @@ Master live interviews, map complex career paths, and upskill faster with a real
 <!-- SCREENSHOT: Landing page hero section -->
 <img width="1900" height="862" alt="image" src="https://github.com/user-attachments/assets/953290a6-96a5-41c7-bc05-409fd5d38faf" />
 
-PrepX is a full-stack, AI-powered career preparation platform that combines **real-time voice/video AI agents**, **multi-agent career intelligence**, and **adaptive learning** into a single unified experience. It goes beyond typical mock interview apps by integrating live AI tutoring with 3D avatars, multi-stage career simulations powered by LangGraph agent workflows, intelligent ATS-connected job discovery, and AI-generated personalized courses - all backed by Google Gemini, Groq LLMs, and LiveKit WebRTC.
+Prepx is a full-stack, AI-powered career preparation platform that combines **real-time voice/video AI agents**, **multi-agent career intelligence**, and **adaptive learning** into a single unified experience. It goes beyond typical mock interview apps by integrating live AI tutoring with 3D avatars, multi-stage career simulations powered by LangGraph agent workflows, intelligent ATS-connected job discovery, and AI-generated personalized courses - all backed by Google Gemini, Groq LLMs, and LiveKit WebRTC.
 
 
 ## The Core Features
@@ -239,7 +239,7 @@ Real-time voice-based career counseling agent with MongoDB-backed context awaren
    ┌──────────────────────────────────────────────────────────────────┐
    │                    EXTERNAL SERVICES                             │
    │                                                                  │
-   │  Google Gemini API  •  Groq API (Llama 3.3)  •  SerpAPI         │
+   │  Google Gemini API  •  Groq API (GPT-OSS 120B)  •  SerpAPI         │
    │  LiveKit Cloud  •  Bey Avatars  •  ChromaDB  •  Google OAuth    │
    │  LeetCode API  •  Codeforces API  •  Greenhouse/Lever ATS       │
    │  Gmail SMTP                                                      │
@@ -292,7 +292,7 @@ Real-time voice-based career counseling agent with MongoDB-backed context awaren
 | LangGraph | 0.2+ | Multi-agent workflows |
 | ChromaDB | 0.6+ | Vector database |
 | Google Generative AI | 0.8+ | Gemini models |
-| Groq | 0.9+ | Fast LLM inference (Llama 3.3 70B) |
+| Groq | 0.9+ | Fast LLM inference (GPT-OSS 120B) |
 | Motor | 3.6+ | Async MongoDB driver |
 | PyMuPDF | 1.25+ | PDF text & image extraction |
 | LiveKit API | 1.0+ | Room tokens & agent dispatch |
@@ -371,6 +371,9 @@ Create `python-server/.env`:
 ```env
 GOOGLE_API_KEY=your-gemini-api-key
 GROQ_API_KEY=your-groq-api-key
+GROQ_MODEL=openai/gpt-oss-120b        # optional; override when Groq decommissions a model
+GEMINI_MODEL=gemini-3.5-flash-lite  # optional; default text model (also read from agents/.env and server/.env)
+GEMINI_PRO_MODEL=gemini-3.1-pro-preview  # optional; PDF-chat summarisation + vision model
 SERPAPI_KEY=your-serpapi-key
 MONGODB_URI=mongodb+srv://<user>:<pass>@<cluster>.mongodb.net/<dbname>
 LIVEKIT_URL=wss://your-livekit-url
@@ -598,7 +601,7 @@ prepx/
 
 ## 📊 Database Schema
 
-PrepX uses **MongoDB** via Prisma ORM (Node server) and Motor async driver (Python server).
+Prepx uses **MongoDB** via Prisma ORM (Node server) and Motor async driver (Python server).
 
 ### Prisma Models (Node Server)
 
@@ -634,7 +637,7 @@ AiCourseSection
 
 ## 🔒 Authentication
 
-PrepX uses **JWT-based authentication** with HTTP-only cookies:
+Prepx uses **JWT-based authentication** with HTTP-only cookies:
 
 - **Password Hashing** — bcryptjs with 12 salt rounds
 - **Token Storage** — HTTP-only, secure, SameSite=Lax cookies (7-day expiry)

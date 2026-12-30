@@ -70,7 +70,7 @@ const Navbar = () => {
             <Link to="/" className="flex items-center gap-2">
               
               <span className="text-xl font-bold tracking-tight text-white">
-                Prep<span className="text-cyan-400">X</span>
+                Prep<span className="text-cyan-400">x</span>
               </span>
             </Link>
 
@@ -181,7 +181,7 @@ const Navbar = () => {
         <div className="flex h-16 min-h-[4rem] items-center justify-between border-b border-white/10 px-5">
           <Link to="/" className="flex items-center gap-2" onClick={() => setMobileMenuOpen(false)}>
             <span className="text-xl font-bold tracking-tight text-white">
-              Prep<span className="text-cyan-400">X</span>
+              Prep<span className="text-cyan-400">x</span>
             </span>
           </Link>
           <button

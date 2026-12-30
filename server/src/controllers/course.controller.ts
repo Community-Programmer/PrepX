@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
+import { createHash } from "node:crypto";
 import prisma from "../config/db";
 import {
   createCourseSchema,
@@ -39,6 +40,78 @@ function objectIdParam(req: Request, name: string): string {
   return v;
 }
 
+// ── Progress ────────────────────────────────────────────────────────────────
+
+export interface CourseProgress {
+  progress: number;
+  stats: {
+    articles: { read: number; total: number };
+    flashcards: { reviewed: number; total: number };
+    quizzes: { attempted: number; total: number };
+  };
+}
+
+/**
+ * Content-based completion for a course, as a percentage.
+ *
+ * An item counts as done once it has been touched — an article read, a
+ * flashcard reviewed at least once, a quiz question attempted (right or wrong).
+ * The result is scaled by how much of the course has actually been generated,
+ * so a course with 2 of 5 sections generated tops out at 40%.
+ *
+ * This is the single source of truth for the number shown in the UI *and* for
+ * the certificate eligibility gate — they must never disagree.
+ */
+async function computeCourseProgress(
+  courseId: string,
+  sectionsGenerated: number,
+  sectionCount: number
+): Promise<CourseProgress> {
+  const [
+    articlesRead,
+    totalArticles,
+    flashcardsReviewed,
+    totalFlashcards,
+    mcqAttempted,
+    totalMcq,
+    tfAttempted,
+    totalTf,
+    fillAttempted,
+    totalFill,
+  ] = await Promise.all([
+    prisma.aiArticlePage.count({ where: { section: { courseId }, isRead: true } }),
+    prisma.aiArticlePage.count({ where: { section: { courseId } } }),
+    prisma.aiFlashcard.count({ where: { section: { courseId }, reviewCount: { gt: 0 } } }),
+    prisma.aiFlashcard.count({ where: { section: { courseId } } }),
+    prisma.aiMcqQuestion.count({ where: { section: { courseId }, isAttempted: true } }),
+    prisma.aiMcqQuestion.count({ where: { section: { courseId } } }),
+    prisma.aiTrueFalseQuestion.count({ where: { section: { courseId }, isAttempted: true } }),
+    prisma.aiTrueFalseQuestion.count({ where: { section: { courseId } } }),
+    prisma.aiFillUpQuestion.count({ where: { section: { courseId }, isAttempted: true } }),
+    prisma.aiFillUpQuestion.count({ where: { section: { courseId } } }),
+  ]);
+
+  const quizAttempted = mcqAttempted + tfAttempted + fillAttempted;
+  const totalQuiz = totalMcq + totalTf + totalFill;
+  const completedItems = articlesRead + flashcardsReviewed + quizAttempted;
+  const totalItems = totalArticles + totalFlashcards + totalQuiz;
+  const generatedRatio = sectionCount > 0 ? sectionsGenerated / sectionCount : 0;
+
+  const progress =
+    totalItems > 0
+      ? Math.round((completedItems / totalItems) * generatedRatio * 100)
+      : 0;
+
+  return {
+    progress,
+    stats: {
+      articles: { read: articlesRead, total: totalArticles },
+      flashcards: { reviewed: flashcardsReviewed, total: totalFlashcards },
+      quizzes: { attempted: quizAttempted, total: totalQuiz },
+    },
+  };
+}
+
 // ── COURSE CRUD ─────────────────────────────────────────────────────────────
 
 /** GET /api/courses — list all courses for the current user */
@@ -70,36 +143,12 @@ export async function getAllCourses(
     const progressMap = new Map<string, number>();
     await Promise.all(
       courses.map(async (course: (typeof courses)[number]) => {
-        const cid = course.id;
-        const [
-          readArticles, totalArticles,
-          reviewedFlashcards, totalFlashcards,
-          attemptedMcq, totalMcq,
-          attemptedTf, totalTf,
-          attemptedFill, totalFill,
-        ] = await Promise.all([
-          prisma.aiArticlePage.count({ where: { section: { courseId: cid }, isRead: true } }),
-          prisma.aiArticlePage.count({ where: { section: { courseId: cid } } }),
-          prisma.aiFlashcard.count({ where: { section: { courseId: cid }, reviewCount: { gt: 0 } } }),
-          prisma.aiFlashcard.count({ where: { section: { courseId: cid } } }),
-          prisma.aiMcqQuestion.count({ where: { section: { courseId: cid }, isAttempted: true } }),
-          prisma.aiMcqQuestion.count({ where: { section: { courseId: cid } } }),
-          prisma.aiTrueFalseQuestion.count({ where: { section: { courseId: cid }, isAttempted: true } }),
-          prisma.aiTrueFalseQuestion.count({ where: { section: { courseId: cid } } }),
-          prisma.aiFillUpQuestion.count({ where: { section: { courseId: cid }, isAttempted: true } }),
-          prisma.aiFillUpQuestion.count({ where: { section: { courseId: cid } } }),
-        ]);
-
-        const completedItems = readArticles + reviewedFlashcards + attemptedMcq + attemptedTf + attemptedFill;
-        const totalItems = totalArticles + totalFlashcards + totalMcq + totalTf + totalFill;
-        const generatedRatio = course.sectionCount > 0 ? course.sections.length / course.sectionCount : 0;
-
-        const progress =
-          totalItems > 0
-            ? Math.round((completedItems / totalItems) * generatedRatio * 100)
-            : 0;
-
-        progressMap.set(cid, progress);
+        const { progress } = await computeCourseProgress(
+          course.id,
+          course.sections.length,
+          course.sectionCount
+        );
+        progressMap.set(course.id, progress);
       })
     );
 
@@ -133,72 +182,91 @@ export async function getCourseById(
 
     if (!course) throw new AppError(404, "Course not found");
 
-    // Aggregate progress stats
-    const [
-      articlesRead,
-      totalArticles,
-      flashcardsReviewed,
-      totalFlashcards,
-      mcqAttempted,
-      totalMcq,
-      tfAttempted,
-      totalTf,
-      fillAttempted,
-      totalFill,
-    ] = await Promise.all([
-      prisma.aiArticlePage.count({
-        where: { section: { courseId: id }, isRead: true },
-      }),
-      prisma.aiArticlePage.count({
-        where: { section: { courseId: id } },
-      }),
-      prisma.aiFlashcard.count({
-        where: { section: { courseId: id }, reviewCount: { gt: 0 } },
-      }),
-      prisma.aiFlashcard.count({
-        where: { section: { courseId: id } },
-      }),
-      prisma.aiMcqQuestion.count({
-        where: { section: { courseId: id }, isAttempted: true },
-      }),
-      prisma.aiMcqQuestion.count({
-        where: { section: { courseId: id } },
-      }),
-      prisma.aiTrueFalseQuestion.count({
-        where: { section: { courseId: id }, isAttempted: true },
-      }),
-      prisma.aiTrueFalseQuestion.count({
-        where: { section: { courseId: id } },
-      }),
-      prisma.aiFillUpQuestion.count({
-        where: { section: { courseId: id }, isAttempted: true },
-      }),
-      prisma.aiFillUpQuestion.count({
-        where: { section: { courseId: id } },
-      }),
-    ]);
+    const { progress, stats } = await computeCourseProgress(
+      id,
+      course.sections.length,
+      course.sectionCount
+    );
 
-    const totalQuizAttempted = mcqAttempted + tfAttempted + fillAttempted;
-    const totalQuiz = totalMcq + totalTf + totalFill;
-    const completedItems = articlesRead + flashcardsReviewed + totalQuizAttempted;
-    const totalItems = totalArticles + totalFlashcards + totalQuiz;
-    const generatedRatio = course.sectionCount > 0 ? course.sections.length / course.sectionCount : 0;
-    const progress =
-      totalItems > 0
-        ? Math.round((completedItems / totalItems) * generatedRatio * 100)
-        : 0;
+    res.json({ ...course, progress, stats });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ── CERTIFICATE ─────────────────────────────────────────────────────────────
+
+/** Human-readable serial, stable for the life of a course. */
+function certificateSerial(courseId: string, issuedYear: number): string {
+  const digest = createHash("sha256").update(courseId).digest("hex");
+  return `PX-${issuedYear}-${digest.slice(0, 8).toUpperCase()}`;
+}
+
+/**
+ * GET /api/courses/:id/certificate
+ *
+ * Issues the completion certificate for a finished course. Eligibility is
+ * recomputed here rather than trusted from the client, and deliberately does
+ * NOT use `AiCourse.isComplete` / `status` — those are set by the generator
+ * when the last section is *generated*, which says nothing about whether the
+ * learner worked through it.
+ */
+export async function getCourseCertificate(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const userId = getUserId(req);
+    const id = objectIdParam(req, "id");
+
+    const course = await prisma.aiCourse.findFirst({
+      where: { id, userId },
+      include: {
+        sections: {
+          select: { completedAt: true },
+          orderBy: { sectionNumber: "asc" },
+        },
+        user: { select: { name: true } },
+      },
+    });
+
+    if (!course) throw new AppError(404, "Course not found");
+
+    const { progress } = await computeCourseProgress(
+      id,
+      course.sections.length,
+      course.sectionCount
+    );
+
+    if (progress < 100) {
+      throw new AppError(
+        403,
+        `This course is ${progress}% complete. Finish every article, flashcard and quiz question to unlock your certificate.`
+      );
+    }
+
+    // Latest section completion is the true finish date; fall back to now for
+    // courses completed through paths that never stamped `completedAt`.
+    const completedTimes = course.sections
+      .map((s: (typeof course.sections)[number]) => s.completedAt)
+      .filter((d: Date | null): d is Date => d !== null)
+      .map((d: Date) => d.getTime());
+
+    const completedAt =
+      completedTimes.length > 0
+        ? new Date(Math.max(...completedTimes))
+        : new Date();
 
     res.json({
-      ...course,
-      progress,
-      stats: {
-        articles: { read: articlesRead, total: totalArticles },
-        flashcards: { reviewed: flashcardsReviewed, total: totalFlashcards },
-        quizzes: {
-          attempted: totalQuizAttempted,
-          total: totalQuiz,
-        },
-      },
+      serial: certificateSerial(course.id, completedAt.getFullYear()),
+      recipientName: course.user.name,
+      courseTitle: course.title,
+      topic: course.topic,
+      level: course.level,
+      sectionCount: course.sectionCount,
+      completedAt: completedAt.toISOString(),
+      issuer: "Prepx",
     });
   } catch (err) {
     next(err);

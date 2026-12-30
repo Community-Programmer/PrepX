@@ -31,13 +31,14 @@ WORKDIR /home/appuser
 # Install Python dependencies
 # NOTE: Do NOT install standalone "bson" — pymongo bundles the correct one.
 RUN python -m pip install --user --no-cache-dir \
-    "livekit-agents[codecs,images,turn-detector]" \
-    livekit-plugins-google \
+    "livekit-agents[codecs,images,turn-detector]~=1.9.7" \
+    "livekit-plugins-google~=1.9.7" \
     livekit-plugins-silero \
     livekit-plugins-noise-cancellation \
     livekit-plugins-bey \
     motor \
     "pymongo[srv]" \
+    boto3 \
     httpx \
     python-dotenv \
     google-generativeai \

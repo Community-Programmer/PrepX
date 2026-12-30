@@ -6,6 +6,7 @@ Two-stage flow:
   GET  /api/career/health           → Health check
 """
 
+import asyncio
 import os
 import time
 import tempfile
@@ -140,6 +141,19 @@ async def career_health():
     }
 
 
+def _read_pdf_pages(content: bytes) -> list[str]:
+    """Return the text of each page. Blocking — call it in a thread."""
+    from langchain_community.document_loaders import PyPDFLoader
+
+    # PyPDFLoader reads from a path, so go through a temp file.
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+        tmp.write(content)
+    try:
+        return [d.page_content for d in PyPDFLoader(tmp.name).load()]
+    finally:
+        os.unlink(tmp.name)
+
+
 @router.post("/upload-resume")
 async def upload_resume(file: UploadFile = File(...)):
     """Extract text from an uploaded resume PDF and return it."""
@@ -147,19 +161,9 @@ async def upload_resume(file: UploadFile = File(...)):
         raise HTTPException(400, "Only PDF files are supported")
 
     try:
-        from langchain_community.document_loaders import PyPDFLoader
-
         content = await file.read()
-
-        # Write to a temp file so PyPDFLoader can read it
-        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".pdf")
-        tmp.write(content)
-        tmp.close()
-
-        docs = PyPDFLoader(tmp.name).load()
-        text = "\n".join(d.page_content for d in docs)
-
-        os.unlink(tmp.name)
+        pages = await asyncio.to_thread(_read_pdf_pages, content)
+        text = "\n".join(pages)
 
         if not text.strip():
             raise HTTPException(422, "Could not extract text from the PDF")
@@ -168,7 +172,7 @@ async def upload_resume(file: UploadFile = File(...)):
             "success": True,
             "resume_text": text.strip(),
             "filename": file.filename,
-            "page_count": len(docs),
+            "page_count": len(pages),
         }
 
     except HTTPException:

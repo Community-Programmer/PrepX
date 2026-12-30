@@ -23,6 +23,7 @@ import {
 import { getJobSearchResults, refineSearch, enrichJob, type JobResultsResponse, type ScoredJobResponse, type JobEnrichmentResponse } from '@/lib/jobsApi';
 import { cacheEnrichment } from '@/store/Job/jobEnrichmentsSlice';
 import type { RootState } from '@/store';
+import ChatMarkdown from './ChatMarkdown';
 
 interface Message {
     role: 'user' | 'assistant';
@@ -85,11 +86,11 @@ function JobChat({ searchId }: { searchId: string }) {
                         key={idx}
                         className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                     >
-                        <div className={`max-w-[90%] px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${msg.role === 'user'
-                            ? 'bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-medium rounded-tr-sm shadow-md'
+                        <div className={`max-w-[90%] px-4 py-3 rounded-2xl text-sm leading-relaxed ${msg.role === 'user'
+                            ? 'bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-medium rounded-tr-sm shadow-md whitespace-pre-wrap'
                             : 'bg-[#222228] border border-white/5 text-zinc-200 rounded-tl-sm shadow-sm'
                             }`}>
-                            {msg.content}
+                            {msg.role === 'assistant' ? <ChatMarkdown>{msg.content}</ChatMarkdown> : msg.content}
                         </div>
                     </motion.div>
                 ))}
@@ -365,7 +366,7 @@ export default function JobResultsPage() {
                                             <div className="text-2xl font-bold text-white font-mono group-hover:text-blue-400 transition-colors">
                                                 {(job.match_score * 100).toFixed(0)}%
                                             </div>
-                                            <div className="text-[10px] text-zinc-500 uppercase tracking-wider">Match Scoore</div>
+                                            <div className="text-[10px] text-zinc-500 uppercase tracking-wider">Match Score</div>
                                         </div>
                                         <div className="text-right">
                                             <div className="text-sm text-zinc-300 font-medium">

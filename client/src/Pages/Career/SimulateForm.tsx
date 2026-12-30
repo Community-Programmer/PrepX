@@ -329,6 +329,8 @@ function EducationStep({ profile, setProfile }: StepProps) {
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
+              // Cleared so picking the same file again retries the upload.
+              e.target.value = "";
               if (f) handleResume(f);
             }}
           />

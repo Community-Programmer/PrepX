@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import chromadb
@@ -18,14 +19,25 @@ from langchain_core.stores import InMemoryStore
 from langchain_classic.retrievers.multi_vector import MultiVectorRetriever  # type: ignore
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 
+from src.config.settings import settings
 from src.services.pdf_chat.processor import ImageMeta
-from src.utils.image import is_image_data, looks_like_base64, resize_base64_image
+from src.utils.image import (
+    is_image_data,
+    looks_like_base64,
+    resize_base64_image,
+    shrink_for_model,
+)
 
 # ── Models ────────────────────────────────────────────────────────────────────
 
-_SUMMARISE_MODEL = "gemini-2.5-pro"
-_VISION_MODEL = "gemini-2.5-pro"
+# Summaries only help retrieval, so they use the fast model. Answers use the pro one.
+_SUMMARISE_MODEL = settings.gemini_model
+_VISION_MODEL = settings.gemini_pro_model
 _EMBEDDING_MODEL = "models/gemini-embedding-001"
+
+_IMAGE_WORKERS = 8
+# Seconds per Gemini call, so one stalled request can't hang the whole upload.
+_CALL_TIMEOUT = 60
 
 
 # ── Text summarisation ────────────────────────────────────────────────────────
@@ -45,7 +57,7 @@ def generate_text_summaries(
 ) -> tuple[list[str], list[str]]:
     """Return (text_summaries, table_summaries)."""
     prompt = PromptTemplate.from_template(_TEXT_SUMMARY_PROMPT)
-    model = ChatGoogleGenerativeAI(temperature=0, model=_SUMMARISE_MODEL, max_output_tokens=1024)
+    model = ChatGoogleGenerativeAI(temperature=0, model=_SUMMARISE_MODEL, max_output_tokens=1024, timeout=_CALL_TIMEOUT, max_retries=2)
     chain = {"element": lambda x: x} | prompt | model | StrOutputParser()
 
     text_summaries: list[str] = []
@@ -77,7 +89,12 @@ _IMAGE_SUMMARY_PROMPT = (
 
 
 def _summarise_one_image(b64: str) -> str:
-    model = ChatGoogleGenerativeAI(model=_VISION_MODEL, max_output_tokens=1024)
+    model = ChatGoogleGenerativeAI(
+        model=_SUMMARISE_MODEL,
+        max_output_tokens=1024,
+        timeout=_CALL_TIMEOUT,
+        max_retries=2,
+    )
     msg = model.invoke(
         [
             HumanMessage(
@@ -88,33 +105,31 @@ def _summarise_one_image(b64: str) -> str:
             )
         ]
     )
-    return str(msg.content)
+    # .content is a list of parts on Gemini 3 models; .text is always the text.
+    return str(msg.text)
 
 
 def generate_image_summaries(
     metadata_list: list[ImageMeta],
 ) -> tuple[list[str], list[str]]:
     """Return (base64_list, summary_list) – kept in sync even on error."""
-    bases: list[str] = []
-    summaries: list[str] = []
 
-    for meta in metadata_list:
-        b64 = meta.get("base64", "")
-        if not b64:
-            continue
+    def _summarise(meta: ImageMeta) -> tuple[str, str]:
+        b64 = shrink_for_model(meta["base64"])
         try:
-            summary = _summarise_one_image(b64)
+            return b64, _summarise_one_image(b64)
         except Exception as exc:
             print(f"[pdf_chat.rag] image summary fallback for {meta['filename']}: {exc}")
-            summary = (
+            return b64, (
                 f"Image from {meta.get('pdf_source', '?')} "
                 f"page {meta.get('page_number', '?')}, "
                 f"figure {meta.get('image_index', '?')}"
             )
-        bases.append(b64)
-        summaries.append(summary)
 
-    return bases, summaries
+    with ThreadPoolExecutor(max_workers=_IMAGE_WORKERS) as pool:
+        results = list(pool.map(_summarise, metadata_list))
+
+    return [b64 for b64, _ in results], [summary for _, summary in results]
 
 
 # ── Multi-vector retriever ───────────────────────────────────────────────────
@@ -192,7 +207,7 @@ def _split_image_text(docs: list) -> dict[str, list[str]]:
         except (json.JSONDecodeError, TypeError):
             content = raw
         if looks_like_base64(content) and is_image_data(content):
-            images.append(resize_base64_image(content))
+            images.append(content)  # already shrunk when it was indexed
         else:
             texts.append(content)
     return {"images": images, "texts": texts}
@@ -216,7 +231,15 @@ def _build_prompt(data: dict) -> list[HumanMessage]:
 
 
 def _build_chain(retriever: MultiVectorRetriever):
-    model = ChatGoogleGenerativeAI(temperature=0, model=_VISION_MODEL, max_output_tokens=1024)
+    model = ChatGoogleGenerativeAI(
+        temperature=0,
+        model=_VISION_MODEL,
+        # Thinking tokens count towards the limit; at 1024 answers were cut off.
+        max_output_tokens=8192,
+        thinking_level="low",
+        timeout=_CALL_TIMEOUT,
+        max_retries=2,
+    )
     return (
         {"context": retriever | RunnableLambda(_split_image_text), "question": RunnablePassthrough()}
         | RunnableLambda(_build_prompt)
@@ -252,8 +275,11 @@ def initialise_rag(
     texts = [t for t in texts if t and t.strip()]
     tables = [t for t in tables if t and t.strip()]
 
+    image_metadata = [m for m in image_metadata if m.get("base64")]
     img_b64, img_summaries = generate_image_summaries(image_metadata)
-    text_summaries, table_summaries = generate_text_summaries(texts, tables, summarize_texts=True)
+    # Page text is embedded as is: summarising it first cost a model call per
+    # page and dropped the details people search for.
+    text_summaries, table_summaries = generate_text_summaries(texts, tables)
 
     retriever = _build_retriever(
         text_summaries, texts, table_summaries, tables, img_summaries, img_b64, image_metadata

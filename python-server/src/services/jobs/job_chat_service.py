@@ -7,7 +7,7 @@ from src.db.mongodb import MongoDB
 
 class JobChatService:
     def __init__(self):
-        self.llm = get_llm_service(provider="groq", model="llama-3.3-70b-versatile")
+        self.llm = get_llm_service(provider="groq")
         
     async def _get_search_context(self, search_id: str, query: str) -> Optional[Dict]:
         doc = await MongoDB.get_collection("job_searches").find_one(
@@ -168,7 +168,7 @@ class JobChatService:
             elif salary_min:
                 salary_str = f"| ${int(salary_min/1000)}k+"
                 
-            match_score = int(job.get("match_score", 0) * 100)
+            match_score = round(job.get("match_score", 0) * 100)
             why_match = job.get("match_explanation", "Good fit based on skills.")[:150]
 
             job_line = f"{i}. {title} @ {company} ({match_score}% Match) {is_remote} {salary_str}"
@@ -189,7 +189,16 @@ Guidelines:
 2. Be concise. Do not list full descriptions.
 3. If asked about "startups", infer from company names/descriptions.
 4. If asked about "salary", use the provided salary ranges.
-5. If the user asks for a filter (e.g., "Show me remote jobs"), list the numbers of the jobs that match.
+5. If the user asks for a filter (e.g., "Show me remote jobs"), list the jobs that match by title and company.
+
+Formatting (the reply is shown as Markdown in a narrow chat panel):
+- NEVER use tables or HTML. They do not fit the panel.
+- List jobs as a numbered list, one per job, best match first:
+  1. **Job title** – Company
+     - 86% match · $120k+ · Remote
+     - One short sentence on why it fits.
+- Leave out the salary or location if it is not provided.
+- Use bold only for job titles and short labels. Keep other text in short paragraphs.
 
 Keep response under 200 words unless detailed analysis is requested.
 """

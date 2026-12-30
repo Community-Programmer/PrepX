@@ -94,7 +94,7 @@ async def _get_career_roadmap(user_id: str) -> dict | None:
 
 # ── System prompt ──────────────────────────────────────────────────────────
 
-BASE_INSTRUCTIONS = """You are an expert career counselor and advisor for the PrepX Career Path Simulator platform.
+BASE_INSTRUCTIONS = """You are an expert career counselor and advisor for the Prepx Simulator platform.
 
 Your role is to help users navigate their career decisions by providing:
 
@@ -119,7 +119,7 @@ Conversation Style:
 - Be concise but thorough in your responses
 - Speak naturally as if having a real conversation
 
-You have access to the PrepX Career Path Simulator system which can run detailed career simulations.
+You have access to the Prepx Simulator system which can run detailed career simulations.
 If the user wants to run a full simulation, guide them to use the platform's simulation feature.
 """
 
@@ -160,7 +160,7 @@ def _build_instructions(
             "\n\n**NEW / ANONYMOUS USER:**\n"
             "This user is not logged in or not found in the database.\n"
             "Welcome them warmly, offer general career guidance, "
-            "and encourage them to register on PrepX for a personalised experience."
+            "and encourage them to register on Prepx for a personalised experience."
         )
         return BASE_INSTRUCTIONS + extra
 
@@ -452,7 +452,7 @@ async def career_voice_agent(ctx: agents.JobContext):
         )
     else:
         greeting = (
-            "Greet the user warmly and introduce yourself as their career counselor from PrepX. "
+            "Greet the user warmly and introduce yourself as their career counselor from Prepx. "
             "Offer to help with general career questions and mention that for a personalised "
             "experience with a tailored career roadmap, they can use the Career Path Simulator. "
             "Keep it brief — 2-3 sentences."

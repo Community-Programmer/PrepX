@@ -135,7 +135,7 @@ export default function InterviewRoomPage() {
                   <circle cx="12" cy="12" r="10" stroke="#06b6d4" strokeWidth="2" />
                   <path d="M8 12l3 3 5-6" stroke="#06b6d4" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
-                <span>PrepX Interview</span>
+                <span>Prepx Interview</span>
               </div>
               <p className="prejoin-subtitle">Set up your camera and microphone before joining the session</p>
             </div>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 from fastapi import APIRouter, HTTPException, UploadFile, File
@@ -14,6 +15,11 @@ from src.services.pdf_chat.rag_service import initialise_rag, query_rag, session
 from src.utils.image import encode_image
 
 router = APIRouter(prefix="/api/pdf-chat", tags=["pdf-chat"])
+
+# The pipeline is synchronous and can take minutes (a Gemini call per image), so
+# it runs in a thread: on the event loop it would freeze every other endpoint.
+# The lock is needed because uploads rebuild one shared vector collection.
+_rag_lock = asyncio.Lock()
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -66,12 +72,15 @@ async def upload_files(files: list[UploadFile] = File(...)):
     texts: list[str] = []
     extracted_images: list[ImageMeta] = []
     if pdf_paths:
-        texts, extracted_images = process_pdfs_parallel(pdf_paths, EXTRACTED_IMAGES_DIR)
+        texts, extracted_images = await asyncio.to_thread(
+            process_pdfs_parallel, pdf_paths, EXTRACTED_IMAGES_DIR
+        )
 
     all_images = image_metas + extracted_images
 
     # Build RAG
-    initialise_rag(texts, [], all_images)
+    async with _rag_lock:
+        await asyncio.to_thread(initialise_rag, texts, [], all_images)
 
     images_info = [
         ImageInfo(
@@ -103,7 +112,8 @@ async def query(body: QueryRequest):
         raise HTTPException(400, "Query must not be empty.")
 
     try:
-        result = query_rag(body.query)
+        async with _rag_lock:
+            result = await asyncio.to_thread(query_rag, body.query)
     except RuntimeError as exc:
         raise HTTPException(400, str(exc))
     except Exception as exc:

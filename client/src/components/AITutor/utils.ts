@@ -23,7 +23,7 @@ export function transcriptionToChatMessage(
 }
 
 export const TUTOR_CONFIG: TutorConfig = {
-    pageTitle: 'AI Tutor - PrepX',
+    pageTitle: 'AI Tutor - Prepx',
     pageDescription: 'Your personal AI tutor for code, documents, and learning',
     supportsChatInput: true,
     supportsVideoInput: true,

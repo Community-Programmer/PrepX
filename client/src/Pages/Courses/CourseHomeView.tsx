@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { motion } from "motion/react";
 import {
+  Award,
   BookOpen,
   Layers,
   Gamepad2,
@@ -11,6 +13,7 @@ import {
   generateSection,
   fetchCourseDetail,
 } from "@/store/courses/coursesSlice";
+import CertificateModal from "./CertificateModal";
 import type { CourseDetail, ContentType } from "./types";
 
 interface CourseHomeViewProps {
@@ -25,6 +28,7 @@ export default function CourseHomeView({
   const { stats } = course;
   const dispatch = useAppDispatch();
   const generating = useAppSelector((s) => s.courses.generating);
+  const [certificateOpen, setCertificateOpen] = useState(false);
 
   const sections = course.sections ?? [];
   const generatedCount = sections.length;
@@ -32,6 +36,8 @@ export default function CourseHomeView({
   const canGenerateMore = nextSectionNumber <= course.sectionCount;
   const completedCount = sections.filter((s) => s.isCompleted).length;
   const overallProgress = course.progress ?? 0;
+  // The server re-checks this before issuing; the gate here is just the UI.
+  const isCourseComplete = overallProgress >= 100;
 
   const statCards = [
     {
@@ -163,6 +169,44 @@ export default function CourseHomeView({
           </div>
         </div>
       </motion.div>
+
+      {/* Certificate — unlocked at 100% */}
+      {isCourseComplete && (
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.35 }}
+          className="flex flex-col items-start gap-4 rounded-xl border border-amber-500/25 bg-linear-to-r from-amber-500/10 to-cyan-500/5 p-5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-center gap-4">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-amber-500/15">
+              <Award className="h-6 w-6 text-amber-400" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-white">
+                Course complete — your certificate is ready
+              </h3>
+              <p className="mt-0.5 text-xs text-zinc-400">
+                You finished all {course.sectionCount} sections, every article,
+                flashcard and quiz.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setCertificateOpen(true)}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-medium text-white transition-all hover:bg-amber-400 hover:shadow-lg hover:shadow-amber-500/40 sm:w-auto"
+          >
+            <Award className="h-4 w-4" />
+            Get Certificate
+          </button>
+        </motion.div>
+      )}
+
+      <CertificateModal
+        courseId={course.id}
+        open={certificateOpen}
+        onClose={() => setCertificateOpen(false)}
+      />
 
       {/* Generate next section */}
       {canGenerateMore && (

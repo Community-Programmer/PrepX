@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import io
 import os
 from typing import TypedDict
@@ -24,19 +25,43 @@ class ImageMeta(TypedDict):
     type: str
 
 
+# Smaller than this on either side is an icon, bullet or rule, not a figure.
+_MIN_IMAGE_PX = 40
+
+
 def extract_images_from_pdf(pdf_path: str, output_dir: str) -> list[ImageMeta]:
-    """Extract every embedded image from *pdf_path* using PyMuPDF."""
+    """Extract each distinct image shown in *pdf_path* using PyMuPDF.
+
+    Many PDFs (Word exports especially) share one resource list between all
+    pages, so ``get_images`` reports every image on every page. Only images
+    actually drawn on the page count, and each is kept once, where it first
+    appears.
+    """
     os.makedirs(output_dir, exist_ok=True)
     images: list[ImageMeta] = []
     pdf_name = os.path.basename(pdf_path)
+    seen_xrefs: set[int] = set()
+    seen_content: set[str] = set()
 
     try:
         doc = fitz.open(pdf_path)
         for page_num in range(len(doc)):
             for img_idx, img in enumerate(doc[page_num].get_images(full=True)):
                 try:
-                    base_image = doc.extract_image(img[0])
+                    xref = img[0]
+                    if xref in seen_xrefs or not doc[page_num].get_image_rects(xref):
+                        continue
+                    seen_xrefs.add(xref)
+
+                    base_image = doc.extract_image(xref)
+                    digest = hashlib.sha256(base_image["image"]).hexdigest()
+                    if digest in seen_content:
+                        continue
+                    seen_content.add(digest)
+
                     pil = Image.open(io.BytesIO(base_image["image"])).convert("RGB")
+                    if min(pil.size) < _MIN_IMAGE_PX:
+                        continue
 
                     fname = f"{pdf_name}_page_{page_num + 1}_img_{img_idx + 1}.png"
                     out_path = os.path.join(output_dir, fname)

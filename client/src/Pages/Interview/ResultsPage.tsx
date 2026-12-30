@@ -14,12 +14,14 @@ import {
     Tooltip,
     Cell,
 } from "recharts";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import ReportMarkdown from "./ReportMarkdown";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import type { ResultsData, ResultsStatus } from "./resultsTypes";
+import { downloadInterviewReportPdf, reportReference } from "./interviewReportPdf";
 import {
     ArrowLeft,
+    Download,
     Loader2,
     AlertCircle,
     CheckCircle2,
@@ -45,63 +47,13 @@ const API_BASE = FASTAPI_URL;
 
 /* ── Types ─────────────────────────────────────────────────────────────── */
 
-interface SkillAssessment {
-    skill: string;
-    score: number;
-    comment: string;
+interface AnalyzingState {
+    interviewStatus: string;
+    elapsed: number;
 }
 
-interface Proctoring {
-    eye_contact_score: number;
-    attention_score: number;
-    posture_score: number;
-    background_noise_level: string;
-    face_visibility_percentage: number;
-    observations: string[];
-}
-
-interface MalpracticeFlag {
-    type: string;
-    severity: string;
-    timestamp_approx: string;
-    description: string;
-}
-
-interface TimelinePhase {
-    phase: string;
-    duration_pct: number;
-    performance: number;
-}
-
-interface PreciseResult {
-    overall_score: number;
-    job_fit_score: number;
-    communication_score: number;
-    technical_score: number;
-    behavioral_score: number;
-    problem_solving_score: number;
-    confidence_score: number;
-    summary: string;
-    recommendation: string;
-    skill_assessments: SkillAssessment[];
-    proctoring: Proctoring;
-    malpractice_flags: MalpracticeFlag[];
-    strengths: string[];
-    weaknesses: string[];
-    graph_data: {
-        radar: { labels: string[]; values: number[] };
-        timeline: TimelinePhase[];
-        skill_bars: { skill: string; score: number }[];
-    };
-}
-
-interface ResultsData {
-    interview_id: string;
-    status: string;
-    precise: PreciseResult | null;
-    detailed: string | null;
-    created_at: string | null;
-}
+const POLL_INTERVAL_MS = 5_000;
+const POLL_TIMEOUT_MS = 10 * 60_000;
 
 /* ── Helpers ───────────────────────────────────────────────────────────── */
 
@@ -138,6 +90,13 @@ const severityColor: Record<string, string> = {
     medium: "bg-orange-500/10 text-orange-400 border-orange-500/20",
     high: "bg-red-500/10 text-red-400 border-red-500/20",
 };
+
+function formatDuration(seconds: number | null | undefined): string {
+    if (!seconds) return "unknown";
+    const m = Math.floor(seconds / 60);
+    const s = Math.round(seconds % 60);
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
 
 /* ── Score Ring ────────────────────────────────────────────────────────── */
 
@@ -199,33 +158,93 @@ export default function ResultsPage() {
     const interviewId = searchParams.get("id") || "";
     const [tab, setTab] = useState<"precise" | "detailed">("precise");
     const [data, setData] = useState<ResultsData | null>(null);
+    const [analyzing, setAnalyzing] = useState<AnalyzingState | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
+    // Analysis is asynchronous — the agent uploads the transcript, a Lambda
+    // picks it up, and the report lands a little later. Poll until it does
+    // rather than showing a dead end on the first miss.
     useEffect(() => {
         if (!interviewId) {
             setError("No interview ID provided.");
             setLoading(false);
             return;
         }
-        (async () => {
+
+        let cancelled = false;
+        let timer: ReturnType<typeof setTimeout>;
+        let attempt = 0;
+
+        const tick = async () => {
             try {
-                const res = await fetch(`${API_BASE}/results/${interviewId}`, { credentials: 'include' });
-                if (!res.ok) {
-                    if (res.status === 404) {
-                        setError("Results are not ready yet. The recording is still being analyzed.");
-                    } else {
-                        throw new Error("Failed to fetch results");
-                    }
+                // Ask for the status first: the report itself is a 404 until it
+                // exists, and polling that fills the console with errors.
+                const statusRes = await fetch(`${API_BASE}/results/${interviewId}/status`, {
+                    credentials: "include",
+                });
+                if (cancelled) return;
+
+                if (statusRes.status === 404) {
+                    setError("Interview not found.");
+                    setLoading(false);
                     return;
                 }
-                setData(await res.json());
+                if (!statusRes.ok) {
+                    throw new Error(`Failed to fetch status (${statusRes.status})`);
+                }
+
+                const status: ResultsStatus = await statusRes.json();
+                if (cancelled) return;
+
+                if (status.results_ready) {
+                    const res = await fetch(`${API_BASE}/results/${interviewId}`, {
+                        credentials: "include",
+                    });
+                    if (!res.ok) {
+                        throw new Error(`Failed to fetch results (${res.status})`);
+                    }
+                    const body: ResultsData = await res.json();
+                    if (cancelled) return;
+                    setData(body);
+                    setLoading(false);
+                    return;
+                }
+
+                if (status.status === "failed") {
+                    setError(status.error || "Analysis failed for this interview.");
+                    setLoading(false);
+                    return;
+                }
+
+                setAnalyzing({
+                    interviewStatus: status.interview_status,
+                    elapsed: attempt * POLL_INTERVAL_MS,
+                });
+                setLoading(false);
+
+                attempt += 1;
+                if (attempt * POLL_INTERVAL_MS >= POLL_TIMEOUT_MS) {
+                    setError(
+                        "The report is taking longer than expected. It may still arrive — " +
+                        "refresh in a few minutes.",
+                    );
+                    setAnalyzing(null);
+                    return;
+                }
+                timer = setTimeout(tick, POLL_INTERVAL_MS);
             } catch {
+                if (cancelled) return;
                 setError("Failed to load results. Make sure the backend is running.");
-            } finally {
                 setLoading(false);
             }
-        })();
+        };
+
+        tick();
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
     }, [interviewId]);
 
     /* Loading */
@@ -235,6 +254,33 @@ export default function ResultsPage() {
                 <div className="flex items-center gap-3 text-muted-foreground">
                     <Loader2 className="h-5 w-5 animate-spin" />
                     <span>Loading results…</span>
+                </div>
+            </div>
+        );
+    }
+
+    /* Analysis in flight */
+    if (analyzing && !data) {
+        return (
+            <div className="min-h-screen flex items-center justify-center px-4">
+                <div className="text-center space-y-4 max-w-md">
+                    <div className="flex h-16 w-16 mx-auto items-center justify-center rounded-2xl bg-cyan-500/10">
+                        <Loader2 className="h-8 w-8 animate-spin text-cyan-400" />
+                    </div>
+                    <h2 className="text-xl font-semibold">Analyzing your interview</h2>
+                    <p className="text-sm text-muted-foreground">
+                        {analyzing.interviewStatus === "in_progress"
+                            ? "Waiting for the interview session to finish uploading…"
+                            : "Scoring the transcript and reviewing the recording. This usually takes under a minute."}
+                    </p>
+                    <p className="text-xs text-muted-foreground/70">
+                        Elapsed: {Math.round(analyzing.elapsed / 1000)}s — this page updates itself.
+                    </p>
+                    <Link to="/interviews">
+                        <Button variant="outline" className="gap-2 mt-2">
+                            <ArrowLeft className="h-4 w-4" /> Back to Interviews
+                        </Button>
+                    </Link>
                 </div>
             </div>
         );
@@ -264,24 +310,26 @@ export default function ResultsPage() {
     return (
         <div className="min-h-screen bg-background">
             <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-                {/* Header */}
-                <div className="flex items-center justify-between mb-8">
-                    <div className="flex items-center gap-4">
-                        <Link to="/interviews">
-                            <Button variant="ghost" size="icon" className="rounded-xl">
-                                <ArrowLeft className="h-5 w-5" />
-                            </Button>
-                        </Link>
-                        <div>
-                            <h1 className="text-2xl font-bold tracking-tight">Interview Results</h1>
-                            <p className="text-sm text-muted-foreground">
-                                Analysis completed {data.created_at ? new Date(data.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }) : ""}
+                {/* Back link */}
+                <Link to="/interviews" className="mb-4 inline-flex items-center gap-1.5 text-xs text-muted-foreground transition-colors hover:text-cyan-400">
+                    <ArrowLeft className="h-3.5 w-3.5" /> Back to Interviews
+                </Link>
+
+                {/* ── Report masthead ──────────────────────────────────────── */}
+                <div className="mb-8 overflow-hidden rounded-2xl border border-border/50 bg-linear-to-br from-blue-950/50 via-card/40 to-card/20">
+                    <div className="flex flex-col gap-4 border-b border-border/40 px-6 py-5 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="min-w-0">
+                            <p className="text-[11px] font-bold tracking-[0.22em] text-cyan-400">PREPX</p>
+                            <h1 className="mt-1 truncate text-2xl font-bold tracking-tight">
+                                {data.job_title || "Interview Assessment"}
+                            </h1>
+                            <p className="mt-0.5 text-sm text-muted-foreground">
+                                {data.company ? `${data.company} · ` : ""}Interview Assessment Report
                             </p>
                         </div>
-                    </div>
-                    {p && (
-                        <div className="flex items-center gap-3">
-                            {(() => {
+
+                        <div className="flex shrink-0 items-center gap-3">
+                            {p && (() => {
                                 const rec = recommendationConfig[p.recommendation] || recommendationConfig["maybe"];
                                 const RecIcon = rec.icon;
                                 return (
@@ -291,8 +339,56 @@ export default function ResultsPage() {
                                     </Badge>
                                 );
                             })()}
+                            <Button
+                                onClick={() => downloadInterviewReportPdf(data)}
+                                className="gap-2 rounded-xl bg-cyan-500 text-white hover:bg-cyan-400"
+                            >
+                                <Download className="h-4 w-4" /> Download PDF
+                            </Button>
                         </div>
-                    )}
+                    </div>
+
+                    {/* Provenance — what this assessment rests on. A reader can
+                        weigh a 2-minute interview differently from a 40-minute one. */}
+                    <div className="grid grid-cols-2 gap-x-6 gap-y-3 px-6 py-4 sm:grid-cols-4">
+                        {[
+                            { label: "Report ID", value: reportReference(data.interview_id) },
+                            {
+                                label: "Generated",
+                                value: data.created_at
+                                    ? new Date(data.created_at).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })
+                                    : "—",
+                            },
+                            {
+                                label: "Interview length",
+                                value: formatDuration(data.evidence?.duration_seconds ?? data.duration_seconds),
+                            },
+                            {
+                                label: "Evidence",
+                                value: data.evidence
+                                    ? `${data.evidence.transcript_turns} turns` +
+                                      (data.evidence.video_frames_analyzed
+                                          ? ` · ${data.evidence.video_frames_analyzed} frames`
+                                          : " · no video")
+                                    : "transcript only",
+                            },
+                        ].map((item) => (
+                            <div key={item.label}>
+                                <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                                    {item.label}
+                                </p>
+                                <p className="mt-0.5 truncate font-mono text-xs text-foreground/90" title={item.value}>
+                                    {item.value}
+                                </p>
+                            </div>
+                        ))}
+                    </div>
+
+                    <p className="border-t border-border/40 px-6 py-2.5 text-[11px] leading-relaxed text-muted-foreground/70">
+                        Conversation scores are produced by an automated language model; observation
+                        metrics are measured from the recording. This report is decision support, not
+                        a hiring decision.
+                    </p>
                 </div>
 
                 {/* Tabs */}
@@ -320,6 +416,20 @@ export default function ResultsPage() {
                         <div className="rounded-2xl border border-border/50 bg-card/30 backdrop-blur-sm p-6">
                             <p className="text-base text-foreground/90 leading-relaxed">{p.summary}</p>
                         </div>
+
+                        {/* Recording */}
+                        {data.recording && (
+                            <div className="rounded-2xl border border-border/50 bg-card/30 backdrop-blur-sm p-6">
+                                <h3 className="text-sm font-semibold text-muted-foreground mb-4">
+                                    {data.recording.audio_only ? "Interview Audio" : "Interview Recording"}
+                                </h3>
+                                {data.recording.audio_only ? (
+                                    <audio controls preload="metadata" src={data.recording.url} className="w-full" />
+                                ) : (
+                                    <video controls preload="metadata" src={data.recording.url} className="w-full rounded-xl bg-black aspect-video" />
+                                )}
+                            </div>
+                        )}
 
                         {/* Overall Score + Radar */}
                         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -455,11 +565,24 @@ export default function ResultsPage() {
                                         { label: "Face Visible", value: p.proctoring.face_visibility_percentage },
                                     ].map((item) => (
                                         <div key={item.label} className="p-3 rounded-xl bg-background/50 border border-border/30 text-center">
-                                            <span className={`text-2xl font-bold ${scoreColor(item.value)}`}>{item.value}%</span>
+                                            {/* -1 means the video pass never ran (audio-only
+                                                interview, or Rekognition still working) —
+                                                distinct from a genuine score of 0. */}
+                                            {item.value < 0 ? (
+                                                <span className="text-2xl font-bold text-muted-foreground/50">—</span>
+                                            ) : (
+                                                <span className={`text-2xl font-bold ${scoreColor(item.value)}`}>{item.value}%</span>
+                                            )}
                                             <p className="text-[11px] text-muted-foreground mt-0.5">{item.label}</p>
                                         </div>
                                     ))}
                                 </div>
+                                {p.proctoring.eye_contact_score < 0 && (
+                                    <p className="text-[11px] text-muted-foreground/70 mb-3">
+                                        Video analysis unavailable — this interview was audio-only,
+                                        or the recording is still being processed.
+                                    </p>
+                                )}
                                 <div className="flex items-center gap-2 mb-3">
                                     <span className="text-xs text-muted-foreground">Background Noise:</span>
                                     <Badge variant="outline" className="text-xs">
@@ -495,13 +618,19 @@ export default function ResultsPage() {
                                     <div className="space-y-3">
                                         {p.malpractice_flags.map((flag, i) => (
                                             <div key={i} className="p-3 rounded-xl bg-background/50 border border-border/30">
-                                                <div className="flex items-center gap-2 mb-1">
+                                                <div className="flex flex-wrap items-center gap-2 mb-1">
                                                     <Badge variant="outline" className={`text-xs ${severityColor[flag.severity] || ""}`}>
                                                         {flag.severity}
                                                     </Badge>
+                                                    {/* Where the evidence came from — heard vs seen. */}
+                                                    {flag.source && (
+                                                        <Badge variant="outline" className="border-border/40 text-[10px] text-muted-foreground">
+                                                            {flag.source === "video" ? "from recording" : "from transcript"}
+                                                        </Badge>
+                                                    )}
                                                     <span className="text-xs text-muted-foreground">{flag.timestamp_approx}</span>
                                                 </div>
-                                                <p className="text-sm font-medium">{flag.type.replace(/_/g, " ")}</p>
+                                                <p className="text-sm font-medium capitalize">{flag.type.replace(/_/g, " ")}</p>
                                                 <p className="text-xs text-muted-foreground mt-0.5">{flag.description}</p>
                                             </div>
                                         ))}
@@ -551,11 +680,25 @@ export default function ResultsPage() {
 
                 {/* ── DETAILED TAB ─────────────────────────────────────────── */}
                 {tab === "detailed" && data.detailed && (
-                    <div className="rounded-2xl border border-border/50 bg-card/30 backdrop-blur-sm p-8">
-                        <article className="prose prose-invert prose-sm max-w-none prose-headings:font-semibold prose-h1:text-2xl prose-h2:text-xl prose-h3:text-lg prose-p:text-foreground/85 prose-li:text-foreground/85 prose-strong:text-foreground prose-table:text-sm prose-th:text-left prose-th:p-2 prose-td:p-2 prose-tr:border-b prose-tr:border-border/30">
-                            <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                                {data.detailed}
-                            </ReactMarkdown>
+                    <div className="rounded-2xl border border-border/50 bg-card/30 backdrop-blur-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/40 px-6 py-4 sm:px-10">
+                            <div>
+                                <h2 className="text-base font-semibold">Written Assessment</h2>
+                                <p className="text-xs text-muted-foreground">
+                                    Narrative evaluation · {reportReference(data.interview_id)}
+                                </p>
+                            </div>
+                            <Button
+                                variant="outline"
+                                onClick={() => downloadInterviewReportPdf(data)}
+                                className="gap-2 rounded-xl"
+                            >
+                                <Download className="h-4 w-4" /> Download PDF
+                            </Button>
+                        </div>
+                        {/* Narrow measure — long lines are the enemy of readability. */}
+                        <article className="mx-auto max-w-3xl px-6 py-8 sm:px-10">
+                            <ReportMarkdown>{data.detailed}</ReportMarkdown>
                         </article>
                     </div>
                 )}

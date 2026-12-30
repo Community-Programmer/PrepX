@@ -39,7 +39,7 @@ const Footer = () => {
               <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-500">
               </div>
               <span className="text-xl font-bold tracking-tight text-white">
-                Prep<span className="text-cyan-400">X</span>
+                Prep<span className="text-cyan-400">x</span>
               </span>
             </a>
             <p className="mt-4 max-w-xs text-sm text-zinc-500">
@@ -83,7 +83,7 @@ const Footer = () => {
         {/* Bottom Bar */}
         <div className="mt-12 flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-8 md:flex-row">
           <p className="text-sm text-zinc-600">
-            &copy; {new Date().getFullYear()} PrepX. All rights reserved.
+            &copy; {new Date().getFullYear()} Prepx. All rights reserved.
           </p>
           <p className="text-sm text-zinc-600">
             Built with AI for career success.

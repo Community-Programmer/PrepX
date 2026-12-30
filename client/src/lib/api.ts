@@ -37,6 +37,19 @@ async function request<T = ApiResponse>(
     ...options,
   });
 
+  // A misrouted request lands on an HTML error page or the SPA shell. Parsing
+  // that as JSON throws "Unexpected token '<'", which says nothing useful —
+  // report what actually happened instead.
+  const contentType = res.headers.get("content-type") ?? "";
+  if (!contentType.includes("application/json")) {
+    throw new Error(
+      res.ok
+        ? `Unexpected non-JSON response from ${path}. Check the dev proxy target.`
+        : `Request failed (${res.status}) — ${path} did not return JSON. ` +
+          `The endpoint may not exist on the server currently being proxied to.`
+    );
+  }
+
   const data = await res.json();
 
   if (!res.ok) {
@@ -103,6 +116,24 @@ export async function apiGetCourses(): Promise<Course[]> {
 export async function apiGetCourse(id: string): Promise<CourseDetail> {
   const course = await request<CourseDetail>(`/courses/${id}`);
   return { ...course, sections: course.sections ?? [] };
+}
+
+/** Completion certificate, issued by the server only at 100% progress. */
+export interface CourseCertificate {
+  serial: string;
+  recipientName: string;
+  courseTitle: string;
+  topic: string;
+  level: string;
+  sectionCount: number;
+  completedAt: string;
+  issuer: string;
+}
+
+export async function apiGetCourseCertificate(
+  courseId: string
+): Promise<CourseCertificate> {
+  return request<CourseCertificate>(`/courses/${courseId}/certificate`);
 }
 
 export interface CreateCourseInput {

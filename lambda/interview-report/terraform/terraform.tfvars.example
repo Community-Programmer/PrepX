@@ -1,0 +1,26 @@
+# Copy to terraform.tfvars and fill in. That file is gitignored — it holds a secret.
+
+# The bucket the LiveKit agent already records into (BUCKET_NAME in agents/.env).
+# This module reads it, it does not create it.
+bucket_name = "your-interview-recordings-bucket"
+
+# Must match AWS_REGION in agents/.env — the Lambda has to live with the bucket.
+aws_region = "ap-south-1"
+
+# Publicly reachable FastAPI base URL. No trailing slash.
+# AWS must be able to reach this; localhost will not work. Set to "" for pull
+# mode, where the API reads S3 itself (needs RESULTS_S3_* in python-server/.env).
+api_base_url = "https://api.example.com"
+
+# Generate with: openssl rand -hex 32
+# Set the identical value as INTERNAL_API_SECRET on the FastAPI server.
+internal_api_secret = "replace-me-with-32-plus-random-characters"
+
+# Set false to skip Rekognition entirely (no video pass, no SNS topic traffic).
+# Voice-mode interviews are audio-only and are skipped automatically either way.
+enable_proctoring = true
+
+# Set false if this bucket ALREADY has other event notifications — Terraform's
+# notification resource is authoritative for the whole bucket and would drop
+# them. See the manage_bucket_notification description in variables.tf.
+manage_bucket_notification = true

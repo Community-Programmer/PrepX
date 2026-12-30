@@ -1,0 +1,5 @@
+livekit-agents[codecs,images]~=1.9.7
+livekit-plugins-google~=1.9.7
+livekit-plugins-bey~=1.9.7
+livekit-plugins-noise-cancellation~=0.3.3
+python-dotenv

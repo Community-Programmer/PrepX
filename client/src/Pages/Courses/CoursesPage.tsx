@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "motion/react";
-import { Plus, Search, BookOpen, BarChart3, Clock, Loader2, Trash2 } from "lucide-react";
+import { Plus, Search, BookOpen, BarChart3, Clock, Loader2, Trash2, Award } from "lucide-react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { fetchCourses, deleteCourse } from "@/store/courses/coursesSlice";
 import type { Course } from "./types";
@@ -30,11 +30,19 @@ function CourseCard({ course, onDelete }: { course: Course; onDelete: (id: strin
       >
         <div className="pointer-events-none absolute inset-0 rounded-2xl opacity-0 transition-opacity group-hover:opacity-100 bg-[radial-gradient(200px_at_50%_0%,rgba(6,182,212,0.12),transparent)]" />
 
-        <span
-          className={`inline-block rounded-full border px-3 py-1 text-xs font-medium ${levelColor}`}
-        >
-          {displayLevel}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-block rounded-full border px-3 py-1 text-xs font-medium ${levelColor}`}
+          >
+            {displayLevel}
+          </span>
+          {progress >= 100 && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-400">
+              <Award className="h-3.5 w-3.5" />
+              Certified
+            </span>
+          )}
+        </div>
 
         <h3 className="mt-4 text-lg font-semibold text-white group-hover:text-cyan-400 transition-colors">
           {course.title}

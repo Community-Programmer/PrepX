@@ -23,9 +23,11 @@ const DEFAULT_CODE: Record<string, string> = {
 interface CodeEditorPanelProps {
     visible: boolean;
     onClose: () => void;
+    /** Slide left so the transcript drawer can share the right-hand side. */
+    shiftedLeft?: boolean;
 }
 
-export function CodeEditorPanel({ visible, onClose }: CodeEditorPanelProps) {
+export function CodeEditorPanel({ visible, onClose, shiftedLeft = false }: CodeEditorPanelProps) {
     const room = useRoomContext();
     const [language, setLanguage] = React.useState('python');
     const [code, setCode] = React.useState(DEFAULT_CODE.python);
@@ -105,7 +107,7 @@ export function CodeEditorPanel({ visible, onClose }: CodeEditorPanelProps) {
     };
 
     return (
-        <div className="code-editor-overlay">
+        <div className={`code-editor-overlay${shiftedLeft ? ' shifted-left' : ''}`}>
             <div className="code-editor-header">
                 <h3>
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

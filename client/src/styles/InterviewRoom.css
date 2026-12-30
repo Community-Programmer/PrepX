@@ -1201,3 +1201,316 @@
     background: rgba(30, 30, 50, 0.95) !important;
     border-color: rgba(255, 255, 255, 0.1) !important;
 }
+
+/* ── Live Transcript Drawer ────────────────────────────────── */
+.transcript-overlay {
+    position: fixed;
+    top: 0;
+    right: 0;
+    width: 380px;
+    max-width: 90vw;
+    height: 100vh;
+    z-index: 210;
+    background: #1a1a2e;
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: -8px 0 40px rgba(0, 0, 0, 0.5);
+    display: flex;
+    flex-direction: column;
+    animation: slideInRight 0.3s ease;
+}
+
+/* Make room for the transcript when the code editor is open too. */
+.code-editor-overlay.shifted-left {
+    right: 380px;
+    max-width: calc(100vw - 400px);
+}
+
+.transcript-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 14px 16px;
+    background: rgba(0, 0, 0, 0.3);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.transcript-header h3 {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #e0e0e0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.transcript-header h3 svg {
+    color: #06b6d4;
+}
+
+.transcript-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.transcript-icon-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    color: #888;
+    cursor: pointer;
+    transition: all 0.25s;
+}
+
+.transcript-icon-btn:hover:not(:disabled) {
+    background: rgba(6, 182, 212, 0.15);
+    border-color: rgba(6, 182, 212, 0.35);
+    color: #22d3ee;
+}
+
+.transcript-icon-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.transcript-live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: rgba(6, 182, 212, 0.14);
+    border: 1px solid rgba(6, 182, 212, 0.3);
+    font-size: 0.65rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #22d3ee;
+}
+
+.transcript-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22d3ee;
+    animation: transcriptPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes transcriptPulse {
+    0%,
+    100% {
+        opacity: 1;
+        transform: scale(1);
+    }
+    50% {
+        opacity: 0.35;
+        transform: scale(0.8);
+    }
+}
+
+.transcript-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 8px 16px;
+    background: rgba(0, 0, 0, 0.15);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.transcript-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.75rem;
+    color: #999;
+    cursor: pointer;
+    user-select: none;
+}
+
+.transcript-toggle input {
+    accent-color: #06b6d4;
+    cursor: pointer;
+}
+
+.transcript-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    scroll-behavior: smooth;
+}
+
+.transcript-entry {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border-left: 2px solid rgba(255, 255, 255, 0.12);
+}
+
+.transcript-entry.agent {
+    background: rgba(6, 182, 212, 0.07);
+    border-left-color: rgba(6, 182, 212, 0.55);
+}
+
+.transcript-entry-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.transcript-speaker {
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #888;
+}
+
+.transcript-entry.agent .transcript-speaker {
+    color: #22d3ee;
+}
+
+.transcript-time {
+    font-size: 0.68rem;
+    color: #666;
+    font-variant-numeric: tabular-nums;
+}
+
+.transcript-text {
+    margin: 0;
+    font-size: 0.85rem;
+    line-height: 1.55;
+    color: #d4d4d4;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.transcript-empty {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    text-align: center;
+    color: #666;
+    padding: 24px;
+}
+
+.transcript-empty svg {
+    width: 40px;
+    height: 40px;
+    opacity: 0.4;
+}
+
+.transcript-empty p {
+    margin: 0;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    max-width: 240px;
+}
+
+/* ── AI Live Caption Bar ───────────────────────────────────── */
+.ai-caption-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 96px;
+    transform: translateX(-50%);
+    z-index: 150;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: min(760px, calc(100vw - 64px));
+    padding: 10px 12px;
+    background: rgba(10, 10, 20, 0.82);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(6, 182, 212, 0.22);
+    border-radius: 12px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    animation: captionFadeIn 0.25s ease;
+}
+
+@keyframes captionFadeIn {
+    from {
+        opacity: 0;
+        transform: translate(-50%, 8px);
+    }
+    to {
+        opacity: 1;
+        transform: translate(-50%, 0);
+    }
+}
+
+.ai-caption-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+    padding: 2px 8px;
+    margin-top: 1px;
+    border-radius: 8px;
+    background: rgba(6, 182, 212, 0.16);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    color: #22d3ee;
+}
+
+.ai-caption-text {
+    margin: 0;
+    flex: 1;
+    font-size: 0.9rem;
+    line-height: 1.5;
+    color: #ededed;
+    max-height: 4.5em;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+.ai-caption-hide {
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: #777;
+    font-size: 0.75rem;
+    cursor: pointer;
+    transition: all 0.2s;
+}
+
+.ai-caption-hide:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: #ddd;
+}
+
+@media (max-width: 900px) {
+    .transcript-overlay {
+        width: 100%;
+        max-width: 100vw;
+    }
+
+    .code-editor-overlay.shifted-left {
+        right: 0;
+        max-width: 100vw;
+    }
+
+    .ai-caption-bar {
+        bottom: 120px;
+        width: calc(100vw - 32px);
+    }
+}

@@ -3,6 +3,7 @@ import { requireAuth } from "../middlewares/auth.middleware";
 import {
   getAllCourses,
   getCourseById,
+  getCourseCertificate,
   createCourse,
   generateSection,
   deleteCourse,
@@ -21,6 +22,7 @@ const router = Router();
 
 router.get("/", requireAuth, getAllCourses);
 router.get("/:id", requireAuth, getCourseById);
+router.get("/:id/certificate", requireAuth, getCourseCertificate);
 router.post("/", requireAuth, createCourse);
 router.post("/:id/generate-section", requireAuth, generateSection);
 router.delete("/:id", requireAuth, deleteCourse);

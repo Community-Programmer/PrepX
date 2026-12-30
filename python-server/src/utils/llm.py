@@ -38,8 +38,8 @@ def _extract_json(text: str) -> str:
 class LLMService:
     """Thin wrapper around Google Gemini for structured + free-text generation."""
 
-    def __init__(self, model_name: str = "gemini-2.5-flash"):
-        self.model = genai.GenerativeModel(model_name)
+    def __init__(self, model_name: str | None = None):
+        self.model = genai.GenerativeModel(model_name or settings.gemini_model)
 
     async def generate_structured(
         self,
@@ -77,8 +77,8 @@ class LLMService:
 class GroqLLMService:
     """LLM wrapper using Groq API for fast inference."""
 
-    def __init__(self, model: str = "llama-3.3-70b-versatile"):
-        self.model = model
+    def __init__(self, model: str | None = None):
+        self.model = model or settings.groq_model
         self.api_key = settings.groq_api_key
 
     async def generate(
@@ -135,9 +135,9 @@ def get_llm_service(provider: str = "gemini", model: str | None = None) -> LLMSe
 
     if provider == "groq":
         if _groq_llm is None:
-            _groq_llm = GroqLLMService(model=model or "llama-3.3-70b-versatile")
+            _groq_llm = GroqLLMService(model=model)
         return _groq_llm
 
     if _default_llm is None:
-        _default_llm = LLMService(model_name=model or "gemini-2.5-flash")
+        _default_llm = LLMService(model_name=model)
     return _default_llm

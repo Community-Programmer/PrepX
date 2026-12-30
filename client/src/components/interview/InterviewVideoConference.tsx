@@ -33,6 +33,8 @@ import { InterviewTimer } from './InterviewTimer';
 import { CodeEditorPanel } from './CodeEditorPanel';
 import { CodingQuestion } from './CodingQuestion';
 import { WhiteboardPanel } from './WhiteboardPanel';
+import { TranscriptCaptions, TranscriptPanel } from './InterviewTranscript';
+import { useInterviewTranscript } from './useInterviewTranscript';
 import toast from 'react-hot-toast';
 
 export interface InterviewVideoConferenceProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -56,6 +58,12 @@ export function InterviewVideoConference({
     const [showCodeEditor, setShowCodeEditor] = React.useState(false);
     const [showQuestion, setShowQuestion] = React.useState(false);
     const [showWhiteboard, setShowWhiteboard] = React.useState(false);
+    const [showTranscript, setShowTranscript] = React.useState(false);
+    const [captionsEnabled, setCaptionsEnabled] = React.useState(true);
+
+    // Subscribed here (and only here) so the transcript keeps accumulating even
+    // while the panel is closed.
+    const transcript = useInterviewTranscript();
 
     const [widgetState, setWidgetState] = React.useState<WidgetState>({
         showChat: false,
@@ -214,6 +222,18 @@ export function InterviewVideoConference({
                                     </svg>
                                     Whiteboard
                                 </button>
+                                <button
+                                    className={`extra-control-btn ${showTranscript ? 'active' : ''}`}
+                                    onClick={() => setShowTranscript((v) => !v)}
+                                    title="Toggle Live Transcript"
+                                >
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                                        <line x1="7" y1="9" x2="15" y2="9" />
+                                        <line x1="7" y1="13" x2="12" y2="13" />
+                                    </svg>
+                                    Transcript
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -238,9 +258,24 @@ export function InterviewVideoConference({
             <RoomAudioRenderer />
             <ConnectionStateToast />
 
+            <TranscriptCaptions
+                visible={captionsEnabled && !showTranscript}
+                state={transcript}
+                onHide={() => setCaptionsEnabled(false)}
+            />
+
+            <TranscriptPanel
+                visible={showTranscript}
+                onClose={() => setShowTranscript(false)}
+                state={transcript}
+                captionsEnabled={captionsEnabled}
+                onToggleCaptions={setCaptionsEnabled}
+            />
+
             <CodeEditorPanel
                 visible={showCodeEditor}
                 onClose={() => setShowCodeEditor(false)}
+                shiftedLeft={showTranscript}
             />
             <CodingQuestion
                 visible={showQuestion}

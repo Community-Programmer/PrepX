@@ -99,11 +99,22 @@ export async function uploadResume(
 ): Promise<{ success: boolean; resume_text: string; filename: string; page_count: number }> {
   const form = new FormData();
   form.append("file", file);
-  const res = await fetch(`${BASE}/upload-resume`, {
-    method: "POST",
-    body: form,
-  });
-  const data = await res.json();
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}/upload-resume`, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (e) {
+    throw new Error(
+      (e as Error).name === "TimeoutError"
+        ? "The server took too long to respond. Please try again."
+        : "Could not reach the server. Please try again."
+    );
+  }
+  // A proxy error page is not JSON.
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail ?? `Upload failed (${res.status})`);
   return data;
 }

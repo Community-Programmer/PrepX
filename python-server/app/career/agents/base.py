@@ -1,13 +1,15 @@
 """
 Base Agent Module
 Shared utilities and base classes for all career simulation agents.
-Adapted for PrepX: uses Google Gemini via langchain-google-genai.
+Adapted for Prepx: uses Google Gemini via langchain-google-genai.
 """
 
 import os
 from typing import Optional
 from datetime import datetime
 from langchain_google_genai import ChatGoogleGenerativeAI
+
+from src.config.settings import settings
 from langchain_core.language_models.chat_models import BaseChatModel
 
 
@@ -19,7 +21,7 @@ def get_llm(
     Get a configured Gemini LLM instance.
 
     Args:
-        model_name: Specific Gemini model (default: gemini-2.5-flash)
+        model_name: Specific Gemini model (default: settings.gemini_model)
         temperature: Model temperature
 
     Returns:
@@ -30,7 +32,7 @@ def get_llm(
         raise ValueError("GEMINI_API_KEY or GOOGLE_API_KEY must be set")
 
     return ChatGoogleGenerativeAI(
-        model=model_name or "gemini-2.5-flash",
+        model=model_name or settings.gemini_model,
         temperature=temperature,
         google_api_key=api_key,
     )
